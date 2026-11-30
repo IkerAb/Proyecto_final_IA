@@ -1,0 +1,9 @@
+services:
+  automl:
+    build: .
+    image: automl-harness:latest
+    ports:
+      - "7860:7860"
+    volumes:
+      - ./checkpoints:/app/checkpoints
+      - ./resultados:/app/resultados

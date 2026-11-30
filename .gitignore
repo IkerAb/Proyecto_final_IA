@@ -2,12 +2,11 @@
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 .DS_Store
-
-# Pesos del modelo base (se descargan con scripts/download_model.py)
-models/
-
-# Checkpoints intermedios del entrenamiento
-checkpoints/
 .gradio/
 .claude/
+
+# Pesos y checkpoints generados al entrenar
+*.pt
+models/

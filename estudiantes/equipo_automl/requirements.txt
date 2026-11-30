@@ -1,0 +1,7 @@
+# Versiones fijadas para reproducibilidad (torch se instala en su variante CPU en el Dockerfile).
+torch==2.5.1
+numpy==2.2.6
+pandas==2.2.3
+pillow==11.3.0
+gradio==5.50.0
+pydantic==2.10.6
