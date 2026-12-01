@@ -1,0 +1,12 @@
+# Entornos
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+.gradio/
+.claude/
+
+# Pesos y checkpoints generados al entrenar
+*.pt
+models/
