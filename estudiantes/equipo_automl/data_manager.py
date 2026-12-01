@@ -530,6 +530,56 @@ def preprocessor_from_state_dict(state: dict[str, Any]) -> TabularPreprocessor |
     return (TabularPreprocessor if state["type"] == "tabular" else ImagePreprocessor).from_state_dict(state)
 
 
+def augment_images(
+    batch: Any,
+    max_shift: float = 0.1,
+    max_degrees: float = 10.0,
+    generator: Any = None,
+) -> Any:
+    """Data augmentation para un lote ``(N, C, H, W)`` de Train (tensor de PyTorch).
+
+    Cada imagen recibe un desplazamiento aleatorio de hasta ``max_shift`` (fracción del lado) y
+    una rotación de hasta ``max_degrees``. Los bordes se rellenan repitiendo el píxel del borde,
+    que en dígitos y fotos centradas es fondo. **Solo se aplica a Train**: Val y Test se evalúan
+    con las imágenes originales para que las métricas sigan siendo comparables.
+    """
+    import math
+
+    import torch
+    import torch.nn.functional as F
+
+    n = batch.shape[0]
+    if n == 0:
+        return batch
+    opts = {"device": batch.device, "generator": generator}
+    angle = (torch.rand(n, **opts) * 2 - 1) * math.radians(max_degrees)
+    shift = (torch.rand(n, 2, **opts) * 2 - 1) * (2 * max_shift)  # affine_grid usa coordenadas en [-1, 1]
+    cos, sin = torch.cos(angle), torch.sin(angle)
+    theta = torch.stack(
+        [torch.stack([cos, -sin, shift[:, 0]], dim=1), torch.stack([sin, cos, shift[:, 1]], dim=1)], dim=1
+    ).to(batch.dtype)
+    grid = F.affine_grid(theta, list(batch.shape), align_corners=False)
+    return F.grid_sample(batch, grid, padding_mode="border", align_corners=False)
+
+
+def class_balance(y: np.ndarray, class_names: Sequence[str], threshold: float = 3.0) -> dict[str, Any]:
+    """Resumen del balance de clases en Train y aviso si la mayor supera ``threshold`` veces a la menor."""
+    counts = np.bincount(np.asarray(y, dtype=np.int64).ravel(), minlength=len(class_names))
+    present = counts[counts > 0]
+    ratio = float(present.max() / present.min()) if len(present) else 1.0
+    info: dict[str, Any] = {
+        "conteo_train": {str(c): int(n) for c, n in zip(class_names, counts)},
+        "razon_mayor_menor": round(ratio, 2),
+        "desbalanceado": bool(ratio > threshold or (counts == 0).any()),
+    }
+    if info["desbalanceado"]:
+        info["aviso"] = (
+            f"La clase más frecuente tiene {ratio:.1f}× más ejemplos que la menos frecuente. "
+            "Mira el F1 macro y no solo la accuracy, y considera activar 'pesos por clase'."
+        )
+    return info
+
+
 # ---------------------------------------------------------------------------
 # Paquete de datos listo para el motor de entrenamiento
 # ---------------------------------------------------------------------------
@@ -559,6 +609,11 @@ class DataBundle:
     target: str | None
     seed: int
     report: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # El balance se mide solo en Train: es lo que ve el modelo y lo que usarían los pesos por clase.
+        if self.task == "classification" and self.class_names and "balance" not in self.report:
+            self.report["balance"] = class_balance(self.y_train, self.class_names)
 
     @property
     def input_shape(self) -> tuple[int, ...]:

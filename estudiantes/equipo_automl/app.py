@@ -1,7 +1,7 @@
 """AutoML Harness — interfaz Gradio (Integrante 3).
 
-Flujo: 1) Datos → 2) Entrenamiento (curvas en vivo) → 3) Evaluación en Test → 4) Inferencia,
-más una pestaña de Benchmarks con el historial de corridas.
+Flujo: 1) Datos → 2) Entrenamiento (curvas en vivo) o AutoML (búsqueda de hiperparámetros) →
+3) Evaluación en Test → 4) Inferencia, más una pestaña de Benchmarks con el historial de corridas.
 
     python app.py          # http://127.0.0.1:7860
 """
@@ -16,11 +16,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import json
+import tempfile
+
 import gradio as gr
 import numpy as np
 import pandas as pd
 from PIL import Image
 
+import busqueda
 import data_manager as dm
 import metrics
 from presets import DEFAULT_HPARAMS, PRESETS, load_engine, parse_hidden_layers
@@ -32,8 +36,11 @@ SOURCE_BUILTIN, SOURCE_UPLOAD = "Dataset incluido", "Subir archivo"
 TASK_CHOICES = [("Clasificación", "classification"), ("Regresión", "regression")]
 RUN_COLUMNS = [
     "hora", "dataset", "tarea", "lr", "batch", "optim", "capas", "dropout", "L2",
-    "épocas", "mejor época", "early stop", "métrica test", "valor",
+    "mejoras", "épocas", "mejor época", "early stop", "métrica test", "valor",
 ]
+IMPROVEMENT_LABELS = {
+    "batch_norm": "BN", "lr_scheduler": "sched", "grad_clip": "clip", "class_weights": "pesos", "augment": "aug",
+}
 
 _STOP_EVENTS: dict[str, threading.Event] = {}
 _ENGINE = None
@@ -141,6 +148,9 @@ def prepare_data(raw, target, task, exclude, seed, image_size, max_onehot, scali
         f"- Sin data leakage: particiones disjuntas ✅ · estadísticos ajustados solo con las "
         f"{leak['filas_usadas_para_ajustar']} filas de Train ✅"
     )
+    balance = bundle.report.get("balance", {})
+    if balance.get("desbalanceado"):
+        md += f"\n- ⚠️ Clases desbalanceadas: {balance['aviso']}"
     return bundle, md, bundle.report, split_distribution(bundle)
 
 
@@ -163,7 +173,29 @@ def apply_preset(source_type: str, builtin_name: str):
     return (
         hp["learning_rate"], hp["batch_size"], hp["epochs"], hp["optimizer"], hp["weight_decay"],
         ", ".join(map(str, hp["hidden_layers"])), hp["dropout"], hp["patience"],
+        *improvement_values(hp),
     )
+
+
+def improvement_values(hp: dict) -> tuple:
+    """Valores de los controles de 'Mejoras de entrenamiento' para un dict de hiperparámetros."""
+    return (
+        bool(hp.get("batch_norm", False)),
+        hp.get("lr_scheduler", "none") == "plateau",
+        float(hp.get("grad_clip", 0.0)),
+        bool(hp.get("class_weights", False)),
+        bool(hp.get("augment", False)),
+    )
+
+
+def improvement_kwargs(batch_norm, scheduler, grad_clip, class_weights, augment) -> dict:
+    return {
+        "batch_norm": bool(batch_norm),
+        "lr_scheduler": "plateau" if scheduler else "none",
+        "grad_clip": float(grad_clip or 0.0),
+        "class_weights": bool(class_weights),
+        "augment": bool(augment),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +240,8 @@ def status_text(history, max_epochs: int, task: str, done: bool = False, result=
 
 
 def run_training(bundle, lr, batch_size, epochs, optimizer, weight_decay, hidden, dropout, patience, seed,
-                 request: gr.Request):
+                 request: gr.Request, batch_norm=False, scheduler=False, grad_clip=0.0, class_weights=False,
+                 augment=False):
     if bundle is None:
         raise gr.Error("Primero prepara los datos en la pestaña 1")
     try:
@@ -229,6 +262,7 @@ def run_training(bundle, lr, batch_size, epochs, optimizer, weight_decay, hidden
         dropout=float(dropout),
         patience=int(patience),
         seed=int(seed),
+        **improvement_kwargs(batch_norm, scheduler, grad_clip, class_weights, augment),
         checkpoint_path=CHECKPOINT_DIR / f"best_{session[:8]}_{datetime.now():%Y%m%d_%H%M%S}.pt",
     )
     stop = threading.Event()
@@ -263,6 +297,7 @@ def run_training(bundle, lr, batch_size, epochs, optimizer, weight_decay, hidden
         raise gr.Error(f"Error durante el entrenamiento: {outcome['error']}")
     result = outcome["result"]
     hp = {k: v for k, v in asdict(config).items() if k != "checkpoint_path"}
+    hp["origen"] = "manual"
     yield (
         loss_frame(result.history),
         status_text(result.history, config.epochs, bundle.task, done=True, result=result),
@@ -276,6 +311,73 @@ def stop_training(request: gr.Request):
     if session in _STOP_EVENTS:
         _STOP_EVENTS[session].set()
         gr.Info("Se detendrá al terminar la época actual")
+
+
+def run_search(bundle, n_trials, max_epochs, patience, search_seed, train_seed, request: gr.Request,
+               class_weights=False, augment=False):
+    """Búsqueda aleatoria: elige por pérdida de Validation; Test se evalúa después, una vez."""
+    if bundle is None:
+        raise gr.Error("Primero prepara los datos en la pestaña 1")
+    eng = engine()
+    session = getattr(request, "session_hash", None) or "local"
+    base = {
+        **DEFAULT_HPARAMS,
+        "epochs": int(max_epochs),
+        "patience": int(patience),
+        "seed": int(train_seed),
+        "class_weights": bool(class_weights),
+        "augment": bool(augment),
+    }
+    stop = threading.Event()
+    _STOP_EVENTS[session] = stop
+    events: queue.Queue = queue.Queue()
+    outcome: dict[str, Any] = {}
+    ckpt = CHECKPOINT_DIR / f"automl_{session[:8]}_{datetime.now():%Y%m%d_%H%M%S}.pt"
+
+    def worker():
+        try:
+            outcome["search"] = busqueda.random_search(
+                bundle, eng, base, n_trials=int(n_trials), seed=int(search_seed), checkpoint_path=ckpt,
+                on_trial_end=lambda t, b: events.put((t, b)), should_stop=stop.is_set,
+            )
+        except BaseException as exc:  # se reporta en la UI
+            outcome["error"] = exc
+        finally:
+            events.put(None)
+
+    threading.Thread(target=worker, daemon=True).start()
+    trials: list = []
+    no_change = (gr.skip(),) * (len(HP_FIELDS) + 2)
+    yield busqueda.trials_table(trials), f"⏳ Intento 1/{int(n_trials)} en curso…", *no_change
+    while (item := events.get()) is not None:
+        trial, best = item
+        trials.append(trial)
+        status = (
+            f"Intento **{trial.number}/{int(n_trials)}** listo · val loss `{trial.best_val_loss:.4f}` · "
+            f"mejor hasta ahora: intento **{best.number}** (val loss `{best.best_val_loss:.4f}`)"
+        )
+        yield busqueda.trials_table(trials), status, *no_change
+    _STOP_EVENTS.pop(session, None)
+    if "error" in outcome:
+        raise gr.Error(f"Error durante la búsqueda: {outcome['error']}")
+    search = outcome["search"]
+    if search.best is None:
+        yield busqueda.trials_table(trials), "Búsqueda detenida antes de terminar el primer intento.", *no_change
+        return
+    best_hp = dict(search.best.hparams)
+    hp = {k: v for k, v in best_hp.items() if k != "checkpoint_path"}
+    hp["origen"] = f"AutoML #{search.best.number}"
+    status = (
+        f"✅ {len(search.trials)} intentos{' (detenida)' if search.stopped else ''}. Ganador: intento "
+        f"**{search.best.number}** (val loss `{search.best.best_val_loss:.4f}`). Sus hiperparámetros ya están "
+        "cargados en la pestaña 2 y el modelo se evaluó en Test en la pestaña 3."
+    )
+    hp_values = (
+        best_hp["learning_rate"], best_hp["batch_size"], best_hp["epochs"], best_hp["optimizer"],
+        best_hp["weight_decay"], ", ".join(map(str, best_hp["hidden_layers"])), best_hp["dropout"],
+        best_hp["patience"], *improvement_values(best_hp),
+    )
+    yield busqueda.trials_table(search.trials), status, *hp_values, search.best_result, hp
 
 
 # ---------------------------------------------------------------------------
@@ -313,6 +415,8 @@ def evaluate(bundle, result, hp, runs):
         "capas": "-".join(map(str, hp["hidden_layers"])) or "lineal",
         "dropout": hp["dropout"],
         "L2": hp["weight_decay"],
+        "mejoras": " ".join(lbl for k, lbl in IMPROVEMENT_LABELS.items() if hp.get(k) not in (None, False, 0, 0.0, "none"))
+        + (f" [{hp['origen']}]" if str(hp.get("origen", "manual")) != "manual" else ""),
         "épocas": len(result.history),
         "mejor época": result.best_epoch,
         "early stop": "sí" if result.stopped_early else "no",
@@ -390,6 +494,68 @@ def predict_upload(bundle, result, image):
     return {c: float(p) for c, p in zip(bundle.class_names, probs)}
 
 
+def row_template(bundle) -> Any:
+    """Primera fila cruda de Test (sin el objetivo), editable para predecir valores propios."""
+    if bundle is None or bundle.kind != "tabular":
+        return gr.update(value=None, visible=False)
+    cols = bundle.preprocessor.input_columns
+    return gr.update(value=bundle.raw_test[cols].iloc[[0]].reset_index(drop=True), visible=True)
+
+
+def predict_row(bundle, result, row):
+    """Predice una fila escrita a mano con el mismo preprocesador ajustado en Train."""
+    if bundle is None or result is None:
+        raise gr.Error("Entrena un modelo primero")
+    if bundle.kind != "tabular":
+        raise gr.Error("La predicción con fila propia solo aplica a datasets tabulares")
+    if row is None or len(row) == 0:
+        raise gr.Error("Escribe al menos una fila")
+    df = pd.DataFrame(row).copy()
+    for col in bundle.preprocessor.input_columns:
+        if col in df.columns and pd.api.types.is_numeric_dtype(bundle.raw_test[col]):
+            df[col] = pd.to_numeric(df[col], errors="coerce")  # vacío o texto → nulo → imputación de Train
+    try:
+        X = bundle.preprocessor.transform(df)
+    except (ValueError, KeyError) as exc:
+        raise gr.Error(str(exc)) from exc
+    out = engine().predict(result.model, X, bundle.task)
+    if bundle.task == "classification":
+        probs = out[0]
+        pred = bundle.class_names[int(probs.argmax())]
+        return f"Predicción: **{pred}**", gr.update(value={c: float(p) for c, p in zip(bundle.class_names, probs)}, visible=True)
+    value = float(bundle.inverse_target(out)[0, 0])
+    return f"Predicción de **{bundle.target}**: **{value:.3f}**", gr.update(visible=False)
+
+
+def export_results(bundle, result, hp, eval_res, runs):
+    """Empaqueta hiperparámetros, curva, métricas de Test y corridas en un JSON y un CSV."""
+    if bundle is None or result is None or eval_res is None:
+        raise gr.Error("Entrena y evalúa un modelo primero")
+    keys = (["accuracy", "precision_macro", "recall_macro", "f1_macro", "auc_macro", "top3_accuracy"]
+            if bundle.task == "classification" else ["mae", "rmse", "r2", "error_mediano", "sesgo"])
+    payload = {
+        "dataset": bundle.report.get("dataset"),
+        "tarea": bundle.task,
+        "particiones": bundle.split.sizes(),
+        "hiperparametros": hp,
+        "mejor_epoca": result.best_epoch,
+        "early_stopping": result.stopped_early,
+        "historial": [asdict(h) for h in result.history],
+        "test": {k: float(eval_res[k]) for k in keys if k in eval_res},
+        "checkpoint": str(result.checkpoint_path),
+    }
+    if bundle.task == "classification":
+        payload["matriz_confusion"] = np.asarray(eval_res["confusion_matrix"]).tolist()
+        payload["clases"] = bundle.class_names
+    out_dir = Path(tempfile.mkdtemp(prefix="automl_export_"))
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    json_path = out_dir / f"resultado_{stamp}.json"
+    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+    csv_path = out_dir / f"corridas_{stamp}.csv"
+    pd.DataFrame(runs or [], columns=RUN_COLUMNS).to_csv(csv_path, index=False)
+    return [str(json_path), str(csv_path)]
+
+
 # ---------------------------------------------------------------------------
 # Interfaz
 # ---------------------------------------------------------------------------
@@ -397,9 +563,12 @@ def predict_upload(bundle, result, image):
 INTRO = """
 # AutoML Harness
 Sube un dataset tabular (CSV) o de imágenes (ZIP con `<clase>/<imagen>`), elige qué predecir y
-ajusta los hiperparámetros: la herramienta preprocesa **sin data leakage**, entrena una red
-neuronal en PyTorch con retropropagación y **Early Stopping**, y evalúa sobre un **Test Set aislado**.
+ajusta los hiperparámetros (o deja que la pestaña **AutoML** los busque): la herramienta preprocesa
+**sin data leakage**, entrena una red neuronal en PyTorch con retropropagación y **Early Stopping**,
+y evalúa sobre un **Test Set aislado**.
 """
+HP_FIELDS = ("lr", "batch", "epochs", "optim", "wd", "hidden", "dropout", "patience",
+             "batch_norm", "scheduler", "grad_clip", "class_weights", "augment")
 
 
 def build_demo() -> gr.Blocks:
@@ -451,6 +620,12 @@ def build_demo() -> gr.Blocks:
                     wd = gr.Number(value=DEFAULT_HPARAMS["weight_decay"], label="Weight decay (L2)")
                     patience = gr.Slider(1, 50, value=DEFAULT_HPARAMS["patience"], step=1, label="Paciencia de Early Stopping")
                     train_seed = gr.Number(value=42, precision=0, label="Semilla de entrenamiento")
+                    with gr.Accordion("Mejoras de entrenamiento", open=False):
+                        bn_box = gr.Checkbox(value=False, label="BatchNorm (estabiliza y acelera)")
+                        sched_box = gr.Checkbox(value=False, label="Bajar learning rate si Val se estanca (ReduceLROnPlateau)")
+                        clip_num = gr.Number(value=0.0, label="Recorte de gradiente (norma máx.; 0 = apagado)")
+                        cw_box = gr.Checkbox(value=False, label="Pesos por clase (clases desbalanceadas)")
+                        aug_box = gr.Checkbox(value=False, label="Data augmentation (solo imágenes, solo Train)")
                     with gr.Row():
                         train_btn = gr.Button("Entrenar", variant="primary")
                         stop_btn = gr.Button("Detener", variant="stop")
@@ -460,6 +635,27 @@ def build_demo() -> gr.Blocks:
                         title="Pérdida: Train vs Validación", x_title="Época", y_title="Pérdida", height=360,
                     )
                     train_status = gr.Markdown("Prepara los datos y pulsa **Entrenar**.")
+
+        with gr.Tab("AutoML · búsqueda"):
+            gr.Markdown(
+                "Prueba combinaciones aleatorias de learning rate, batch, capas, dropout, L2, BatchNorm y "
+                "scheduler. **Gana la de menor pérdida de Validation**; Test no participa en la elección y se "
+                "evalúa una sola vez con el ganador."
+            )
+            with gr.Row():
+                with gr.Column(scale=1):
+                    n_trials = gr.Slider(2, 50, value=10, step=1, label="Intentos")
+                    search_epochs = gr.Slider(5, 200, value=40, step=1, label="Épocas máximas por intento")
+                    search_patience = gr.Slider(2, 30, value=8, step=1, label="Paciencia de Early Stopping")
+                    search_seed = gr.Number(value=0, precision=0, label="Semilla del sorteo")
+                    search_cw = gr.Checkbox(value=False, label="Pesos por clase en todos los intentos")
+                    search_aug = gr.Checkbox(value=False, label="Data augmentation en todos los intentos (imágenes)")
+                    with gr.Row():
+                        search_btn = gr.Button("Buscar", variant="primary")
+                        search_stop = gr.Button("Detener", variant="stop")
+                with gr.Column(scale=2):
+                    search_status = gr.Markdown("Prepara los datos y pulsa **Buscar**.")
+                    search_table = gr.Dataframe(pd.DataFrame(columns=busqueda.TRIAL_COLUMNS), label="Intentos (mejor primero)", wrap=True)
 
         with gr.Tab("3 · Evaluación en Test"):
             test_md = gr.Markdown("Las métricas aparecen al terminar el entrenamiento.")
@@ -472,6 +668,9 @@ def build_demo() -> gr.Blocks:
                 None, x="real", y="predicho",
                 title="Predicho vs real (Test)", height=360, visible=False,
             )
+            with gr.Row():
+                export_btn = gr.Button("Exportar resultados (JSON + CSV)")
+                export_files = gr.File(label="Resultados", file_count="multiple")
 
         with gr.Tab("4 · Inferencia"):
             with gr.Row():
@@ -485,6 +684,13 @@ def build_demo() -> gr.Blocks:
                 with gr.Column(scale=1):
                     sample_md = gr.Markdown()
                     sample_label = gr.Label(label="Probabilidades", num_top_classes=5, visible=False)
+            with gr.Accordion("Probar con valores propios (datasets tabulares)", open=False):
+                gr.Markdown("Edita la fila (valores crudos, como en el CSV). Una celda vacía se imputa con lo aprendido en Train.")
+                own_row = gr.Dataframe(label="Fila a predecir", interactive=True, visible=False, wrap=True)
+                with gr.Row():
+                    row_btn = gr.Button("Predecir fila")
+                    row_md = gr.Markdown()
+                row_label = gr.Label(label="Probabilidades", num_top_classes=5, visible=False)
             with gr.Accordion("Probar con una imagen propia (datasets de imágenes)", open=False):
                 with gr.Row():
                     own_img = gr.Image(type="filepath", label="Imagen", height=220)
@@ -503,7 +709,8 @@ def build_demo() -> gr.Blocks:
             source, [builtin, upload],
         )
         load_outputs = [raw_state, preview, gallery, target, task, exclude, data_info]
-        hp_outputs = [lr, batch, epochs, optim, wd, hidden, dropout, patience]
+        improvements = [bn_box, sched_box, clip_num, cw_box, aug_box]
+        hp_outputs = [lr, batch, epochs, optim, wd, hidden, dropout, patience, *improvements]
         for trigger in (load_btn.click, builtin.change):
             trigger(load_source, [source, builtin, upload], load_outputs).then(
                 apply_preset, [source, builtin], hp_outputs
@@ -513,17 +720,23 @@ def build_demo() -> gr.Blocks:
             prepare_data,
             [raw_state, target, task, exclude, seed, image_size, max_onehot, scaling, drop_dups],
             [bundle_state, prep_md, report, dist],
-        )
+        ).then(row_template, bundle_state, own_row)
+        eval_inputs = [bundle_state, result_state, hp_state, runs_state]
+        eval_outputs = [eval_state, test_md, test_table, confusion, per_class, scatter, ckpt_file, runs_state, runs_table]
         train_btn.click(
             run_training,
-            [bundle_state, lr, batch, epochs, optim, wd, hidden, dropout, patience, train_seed],
+            [bundle_state, lr, batch, epochs, optim, wd, hidden, dropout, patience, train_seed, *improvements],
             [loss_plot, train_status, result_state, hp_state],
-        ).then(
-            evaluate,
-            [bundle_state, result_state, hp_state, runs_state],
-            [eval_state, test_md, test_table, confusion, per_class, scatter, ckpt_file, runs_state, runs_table],
-        )
+        ).then(evaluate, eval_inputs, eval_outputs)
         stop_btn.click(stop_training, None, None)
+        search_btn.click(
+            run_search,
+            [bundle_state, n_trials, search_epochs, search_patience, search_seed, train_seed, search_cw, search_aug],
+            [search_table, search_status, *hp_outputs, result_state, hp_state],
+        ).then(evaluate, eval_inputs, eval_outputs)
+        search_stop.click(stop_training, None, None)
+        export_btn.click(export_results, [bundle_state, result_state, hp_state, eval_state, runs_state], export_files)
+        row_btn.click(predict_row, [bundle_state, result_state, own_row], [row_md, row_label])
         sample_outputs = [sample_img, sample_row, sample_md, sample_label]
         show_btn.click(show_sample, [bundle_state, eval_state, sample_idx], sample_outputs)
         rand_btn.click(random_index, bundle_state, sample_idx).then(
