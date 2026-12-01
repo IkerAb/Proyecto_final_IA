@@ -11,15 +11,15 @@ aislado** y predicciones.
 | Módulo | Archivo | Responsable | Estado |
 |---|---|---|---|
 | Data Pipeline & Preprocessing | `data_manager.py` | Integrante 1 | ✅ listo + pruebas |
-| Core Engine & Backprop | `trainer_engine.py` | Integrante 2 | ⏳ contrato definido, falta implementar |
+| Core Engine & Backprop | `trainer_engine.py` | Integrante 2 | listo: MLP, CNN, early stopping y checkpoint |
 | UI, métricas, Docker y benchmarks | `app.py`, `metrics.py`, `presets.py`, `scripts/benchmark.py`, `Dockerfile` | Integrante 3 | ✅ listo + pruebas |
 
-Mientras el motor real no existe, la app muestra un aviso al pulsar **Entrenar**. Para probar la
-UI de punta a punta se puede usar el doble de prueba `tests/fake_engine.py` (modelo lineal
-mínimo, **no** es el motor del proyecto):
+Para probar solo el motor, sin la interfaz:
 
 ```bash
-AUTOML_ENGINE=tests.fake_engine python app.py
+python scripts/probar_motor.py
+python scripts/probar_motor.py --dataset "Wine Quality (tinto)"
+python scripts/probar_motor.py --dataset "MNIST (2000 imágenes)" --epochs 2
 ```
 
 ## Puesta en marcha

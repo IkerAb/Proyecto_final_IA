@@ -69,14 +69,19 @@ def test_full_ui_flow_with_fake_engine(app_module, name):
     assert "real" in sample_md
 
 
-def test_training_reports_missing_engine(monkeypatch):
-    monkeypatch.setenv("AUTOML_ENGINE", "trainer_engine")
+def test_training_uses_real_engine(monkeypatch, tmp_path):
+    monkeypatch.delenv("AUTOML_ENGINE", raising=False)
     import app
 
     monkeypatch.setattr(app, "_ENGINE", None)
+    monkeypatch.setattr(app, "CHECKPOINT_DIR", tmp_path)
     bundle = dm.load_builtin("Iris")
-    last = list(app.run_training(bundle, 1e-3, 16, 5, "adam", 0.0, "16", 0.1, 3, 42, _Req()))[-1]
-    assert "no está implementado" in last[1] and last[2] is None
+    loss_df, status, result, _hp = list(
+        app.run_training(bundle, 1e-2, 16, 8, "adam", 0.0, "16", 0.0, 8, 42, _Req())
+    )[-1]
+    assert result is not None and "Terminado" in status
+    assert result.history[-1].train_loss < result.history[0].train_loss
+    assert len(loss_df) == 2 * len(result.history)
 
 
 def test_benchmark_script_runs(tmp_path, monkeypatch):
