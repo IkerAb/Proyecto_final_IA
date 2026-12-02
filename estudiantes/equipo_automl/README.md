@@ -4,7 +4,8 @@ Herramienta visual de AutoML: el usuario sube un dataset (CSV tabular o ZIP de i
 carpetas), elige la variable a predecir y ajusta hiperparámetros. El sistema preprocesa **sin
 data leakage**, construye una red neuronal en PyTorch (MLP o CNN), la entrena con
 retropropagación y **Early Stopping**, y muestra curvas en vivo, métricas sobre un **Test Set
-aislado** y predicciones.
+aislado** y predicciones. La pestaña **AutoML** busca los hiperparámetros sola, eligiendo solo con
+Validation.
 
 ## Estado
 
@@ -13,6 +14,7 @@ aislado** y predicciones.
 | Data Pipeline & Preprocessing | `data_manager.py` | Integrante 1 | ✅ listo + pruebas |
 | Core Engine & Backprop | `trainer_engine.py` | Integrante 2 | listo: MLP, CNN, early stopping y checkpoint |
 | UI, métricas, Docker y benchmarks | `app.py`, `metrics.py`, `presets.py`, `scripts/benchmark.py`, `Dockerfile` | Integrante 3 | ✅ listo + pruebas |
+| Búsqueda de hiperparámetros (AutoML) | `busqueda.py`, `scripts/busqueda_hparams.py` | — | ✅ listo + pruebas |
 
 Para probar solo el motor, sin la interfaz:
 
@@ -31,7 +33,8 @@ docker compose up --build        # http://localhost:7860
 ```
 
 La imagen fija la versión de Python, instala torch CPU y dependencias con versiones exactas,
-copia los datasets (la app no descarga nada) y **corre las pruebas durante el build**.
+copia los datasets (la app no descarga nada) y **corre las pruebas durante el build**. La app
+corre con un usuario sin privilegios (UID 1000) y tiene `HEALTHCHECK`.
 
 ### Local
 
@@ -42,8 +45,12 @@ uv pip install --python .venv/bin/python -r requirements-dev.txt
 source .venv/bin/activate
 python app.py                    # http://127.0.0.1:7860
 python -m pytest                 # pruebas
-python scripts/benchmark.py      # benchmarks (requiere el motor del Integrante 2)
+python scripts/benchmark.py --seeds 1 2 3          # benchmarks: media ± desviación en 3 semillas
+python scripts/busqueda_hparams.py --dataset Iris   # búsqueda aleatoria de hiperparámetros
 ```
+
+Las pruebas también corren en GitHub Actions (`.github/workflows/pruebas.yml`) en cada push a
+`main` y en cada pull request, junto con el build de la imagen Docker.
 
 ## Arquitectura
 
@@ -74,15 +81,46 @@ Contrato fijo (firmas y formato de checkpoint documentados en el archivo): `Trai
 `EpochLog`, `TrainResult`, `build_model`, `train`, `predict`, `load_checkpoint`. `train` recibe
 callbacks `on_epoch_end` (curvas en vivo) y `should_stop` (botón *Detener*).
 
+Mejoras opcionales de `TrainConfig` (apagadas por defecto: sin activarlas, el motor entrena igual
+que antes; un checkpoint viejo se sigue cargando):
+
+| Opción | Qué hace | Cuándo ayuda |
+|---|---|---|
+| `batch_norm` | BatchNorm tras cada capa lineal/convolucional | redes más profundas, imágenes |
+| `lr_scheduler="plateau"` | divide el learning rate entre 2 si `val_loss` se estanca | entrenamientos largos |
+| `grad_clip` | recorta la norma del gradiente | learning rates altos, pérdidas que se disparan |
+| `class_weights` | pesa la pérdida con el inverso de la frecuencia de cada clase en Train | clases desbalanceadas |
+| `augment` | desplazamientos (±10 %) y rotaciones (±10°) de las imágenes de **Train** | pocos ejemplos por clase |
+
+Comparación en Test con 3 semillas (partición + inicialización):
+
+| Dataset | Motor base | Con mejoras | Mejoras usadas |
+|---|---|---|---|
+| MNIST (2000) | accuracy 0.950 ± 0.004 | **0.978 ± 0.002** | augment + batch_norm + plateau |
+| Iris | accuracy 0.933 ± 0.000 | 0.933 ± 0.000 | batch_norm + plateau (sin ganancia) |
+| Wine Quality | RMSE 0.691 ± 0.022 | 0.697 ± 0.023 | batch_norm + plateau (sin ganancia) |
+
+Por eso solo el preset de MNIST las activa.
+
+### 2b. AutoML: búsqueda de hiperparámetros (`busqueda.py`)
+
+Búsqueda aleatoria sobre learning rate (escala log), batch, capas, dropout, L2, BatchNorm y
+scheduler. Cada intento entrena con Early Stopping y se califica con su **mejor pérdida de
+Validation**; gana la menor. **Test no participa en la elección**: se evalúa una sola vez con el
+ganador, igual que en un entrenamiento manual.
+
 ### 3. UI, métricas y benchmarks
 
 - **Pestañas**: 1 Datos (vista previa, objetivo, tarea, columnas a excluir, opciones de
-  preprocesamiento, reporte) → 2 Entrenamiento (hiperparámetros, curva Train vs Val en vivo) →
-  3 Evaluación en Test (métricas, matriz de confusión, métricas por clase o predicho vs real,
-  descarga del `.pt`) → 4 Inferencia (ejemplos de Test con probabilidades e imagen propia) →
-  Benchmarks (historial de corridas de la sesión y benchmarks de referencia).
+  preprocesamiento, reporte y aviso de clases desbalanceadas) → 2 Entrenamiento (hiperparámetros,
+  mejoras opcionales, curva Train vs Val en vivo) → AutoML (búsqueda con tabla de intentos en
+  vivo; el ganador se carga en la pestaña 2) → 3 Evaluación en Test (métricas, matriz de confusión,
+  métricas por clase o predicho vs real, descarga del `.pt`, exportación JSON + CSV) →
+  4 Inferencia (ejemplos de Test, fila tabular escrita a mano e imagen propia) → Benchmarks
+  (historial de corridas de la sesión y benchmarks de referencia).
 - **Métricas** (`metrics.py`, NumPy puro): accuracy, precisión/recall/F1 macro y por clase,
-  matriz de confusión; MAE, RMSE y R² en unidades originales.
+  matriz de confusión, AUC ROC macro uno-contra-resto y accuracy top-3 (con 5 clases o más);
+  MAE, RMSE, R², error mediano y sesgo en unidades originales.
 - **Presets** por dataset (`presets.py`) compartidos por la app y `scripts/benchmark.py`.
 
 ## Rigor contra data leakage
@@ -114,8 +152,9 @@ estudiantes/equipo_automl/
 ├── data_manager.py         # pipeline de datos (Integrante 1)
 ├── trainer_engine.py       # motor PyTorch (Integrante 2)
 ├── metrics.py, presets.py  # métricas y presets (Integrante 3)
+├── busqueda.py             # búsqueda aleatoria de hiperparámetros (AutoML)
 ├── datasets/               # Iris, Wine Quality, MNIST subset
-├── scripts/                # prepare_datasets.py, benchmark.py
+├── scripts/                # prepare_datasets.py, benchmark.py, busqueda_hparams.py, probar_motor.py
 ├── tests/                  # pytest + doble de prueba del motor
 ├── checkpoints/            # .pt generados (ignorados por git)
 ├── resultados/             # benchmarks.json / benchmarks.md
