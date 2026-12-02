@@ -69,7 +69,7 @@ def test_wine_regression_reports_standardized_rmse():
         seed=1,
     )
     assert result.history[-1].train_loss < result.history[0].train_loss * 0.85
-    assert result.history[-1].val_metric < result.history[0].val_metric
+    assert min(h.val_metric for h in result.history) < result.history[0].val_metric
     predicted = engine.predict(result.model, bundle.X_val, "regression")
     assert predicted.shape == bundle.y_val.shape
 

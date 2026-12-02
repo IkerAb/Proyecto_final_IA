@@ -23,9 +23,13 @@ Uso típico::
 
 from __future__ import annotations
 
+import atexit
 import csv
 import io
+import re
+import shutil
 import tempfile
+import warnings
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,6 +50,21 @@ DEFAULT_SEED = 42
 NA_TOKENS = ["", "NA", "N/A", "n/a", "na", "NaN", "nan", "null", "NULL", "None", "none", "?", "-"]
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp"}
 MAX_CLASSIFICATION_LEVELS = 20  # un objetivo entero con más valores distintos se trata como regresión
+
+# Heurísticas de limpieza (todas se evalúan con las filas de Train).
+NUMERIC_COERCE_THRESHOLD = 0.9  # una columna de texto con >=90 % de valores numéricos se trata como numérica
+ID_UNIQUE_FRAC = 0.9  # una columna de texto con >=90 % de valores únicos se considera identificador
+SEQUENTIAL_ID_DENSITY = 0.7  # enteros únicos que cubren >=70 % de su rango parecen un índice/ID
+DATE_PARSE_THRESHOLD = 0.9  # una columna con >=90 % de fechas válidas se expande a año/mes/día de la semana
+_ID_NAME = re.compile(r"^(id|idx|index|unnamed: ?0)$|_id$|^id_", re.IGNORECASE)
+_DATE_SHAPE = re.compile(r"^\s*\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}([ T]\d{1,2}:\d{2}(:\d{2})?)?\s*$")
+
+# Avisos del reporte y límites de seguridad para ZIPs.
+MIN_EVAL_PER_CLASS = 5  # menos ejemplos de una clase en Val o Test → aviso (métricas poco fiables)
+MAX_ZIP_BYTES = 500 * 1024**2
+MAX_ZIP_FILES = 50_000
+IMBALANCE_WARN_RATIO = 3.0  # clase mayoritaria / minoritaria en Train a partir de la cual se avisa
+REGRESSION_STRAT_BINS = 10  # cuantiles del objetivo para estratificar la partición en regresión
 
 BUILTIN_DATASETS: dict[str, dict[str, Any]] = {
     "Iris": {
@@ -94,11 +113,18 @@ class SplitIndices:
             raise AssertionError("Las particiones Train/Val/Test se solapan")
 
 
-def _allocate(n: int, ratios: Sequence[float]) -> list[int]:
-    """Reparte ``n`` elementos según ``ratios`` con el método del mayor residuo."""
+def _allocate(n: int, ratios: Sequence[float], tie_to_last: bool = False) -> list[int]:
+    """Reparte ``n`` elementos según ``ratios`` con el método del mayor residuo.
+
+    Si dos particiones empatan en residuo (típico de Val y Test, ambas 10 %), la extra va a la
+    primera, o a la última con ``tie_to_last``. Al alternarlo entre grupos estratificados, Val y Test
+    terminan con tamaños casi idénticos en lugar de que Val gane una fila por grupo.
+    """
     raw = np.asarray(ratios, dtype=float) * n
     counts = np.floor(raw).astype(int)
-    for i in np.argsort(-(raw - counts))[: n - counts.sum()]:
+    residual = np.round(raw - counts, 9)
+    tiebreak = -np.arange(len(raw)) if tie_to_last else np.arange(len(raw))
+    for i in np.lexsort((tiebreak, -residual))[: n - counts.sum()]:
         counts[i] += 1
     return counts.tolist()
 
@@ -129,9 +155,9 @@ def split_indices(
         groups = [np.flatnonzero(labels == c) for c in pd.unique(labels)]
 
     parts: list[list[np.ndarray]] = [[], [], []]
-    for idx in groups:
+    for g, idx in enumerate(groups):
         idx = rng.permutation(idx)
-        n_tr, n_va, n_te = _allocate(len(idx), ratios)
+        n_tr, n_va, n_te = _allocate(len(idx), ratios, tie_to_last=bool(g % 2))
         if stratify is None:
             # Sin estratificar, Val y Test nunca quedan vacíos.
             n_va, n_te = max(n_va, 1), max(n_te, 1)
@@ -221,12 +247,36 @@ def infer_task(y: pd.Series) -> Task:
     return "regression"
 
 
+_TEMP_DIRS: list[Path] = []
+
+
+def _cleanup_temp_dirs() -> None:
+    for d in _TEMP_DIRS:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+atexit.register(_cleanup_temp_dirs)
+
+
 def extract_zip(source: Any, dest: Path | None = None) -> Path:
-    """Descomprime un ZIP en una carpeta temporal, rechazando rutas que salgan de ella."""
-    dest = Path(dest or tempfile.mkdtemp(prefix="automl_imgs_"))
-    root = dest.resolve()
+    """Descomprime un ZIP, rechazando rutas que salgan de la carpeta y ZIPs desproporcionados.
+
+    Sin ``dest`` usa una carpeta temporal que se borra al terminar el proceso (las rutas de
+    ``DataBundle.raw_test`` apuntan ahí, así que no se puede borrar antes).
+    """
     with zipfile.ZipFile(_as_path(source)) as zf:
-        for member in zf.infolist():
+        members = zf.infolist()
+        if len(members) > MAX_ZIP_FILES:
+            raise ValueError(f"El ZIP tiene demasiados archivos ({len(members)} > {MAX_ZIP_FILES})")
+        total = sum(m.file_size for m in members)
+        if total > MAX_ZIP_BYTES:
+            raise ValueError(f"El ZIP descomprimido pesa {total / 1024**2:.0f} MB (máximo {MAX_ZIP_BYTES // 1024**2} MB)")
+        if dest is None:
+            dest = Path(tempfile.mkdtemp(prefix="automl_imgs_"))
+            _TEMP_DIRS.append(dest)
+        dest = Path(dest)
+        root = dest.resolve()
+        for member in members:
             target = (dest / member.filename).resolve()
             if not target.is_relative_to(root):
                 raise ValueError(f"Ruta no permitida dentro del ZIP: {member.filename}")
@@ -278,7 +328,10 @@ def load_images(paths: Sequence[Path], image_size: int, mode: Literal["L", "RGB"
 
 
 def _detect_color_mode(paths: Sequence[Path], sample: int = 20) -> Literal["L", "RGB"]:
-    for p in paths[:sample]:
+    """RGB si alguna imagen de la muestra es a color. La muestra se reparte por toda la lista
+    (las rutas vienen ordenadas por clase, así que mirar solo las primeras vería una clase)."""
+    picks = np.linspace(0, len(paths) - 1, num=min(sample, len(paths))).astype(int)
+    for p in (paths[i] for i in picks):
         with Image.open(p) as img:
             if img.mode not in ("L", "1", "LA", "I", "I;16"):
                 return "RGB"
@@ -304,6 +357,9 @@ class TabularPreprocessor:
     scale_target: bool = True
     exclude_columns: tuple[str, ...] = ()
     ordinal_orders: dict[str, list[Any]] = field(default_factory=dict)
+    numeric_coerce_threshold: float = NUMERIC_COERCE_THRESHOLD
+    # (p_bajo, p_alto) en percentiles: recorta las numéricas a los percentiles de Train. None = sin recorte.
+    clip_outliers: tuple[float, float] | None = None
 
     numeric_cols_: list[str] = field(default_factory=list)
     onehot_cols_: dict[str, list[str]] = field(default_factory=dict)
@@ -312,18 +368,96 @@ class TabularPreprocessor:
     impute_values_: dict[str, Any] = field(default_factory=dict)
     center_: dict[str, float] = field(default_factory=dict)
     scale_: dict[str, float] = field(default_factory=dict)
+    date_cols_: list[str] = field(default_factory=list)
+    date_features_: dict[str, list[str]] = field(default_factory=dict)
+    coerced_cols_: dict[str, int] = field(default_factory=dict)
+    clip_bounds_: dict[str, list[float]] = field(default_factory=dict)
     classes_: list[str] | None = None
     target_mean_: float = 0.0
     target_std_: float = 1.0
     fitted_rows_: int = 0
 
+    def __post_init__(self) -> None:
+        if self.clip_outliers is not None:
+            lo, hi = self.clip_outliers
+            if not 0 <= lo < hi <= 100:
+                raise ValueError(f"clip_outliers debe ser (p_bajo, p_alto) con 0 <= p_bajo < p_alto <= 100, no {self.clip_outliers}")
+            self.clip_outliers = (float(lo), float(hi))
+
+    # ------------------------------ fechas ------------------------------
+
+    @staticmethod
+    def _parse_dates(s: pd.Series) -> pd.Series:
+        if pd.api.types.is_datetime64_any_dtype(s):
+            return s
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return pd.to_datetime(s, errors="coerce", format="mixed")
+
+    def _detect_date_cols(self, X: pd.DataFrame) -> list[str]:
+        """Columnas de texto cuyo contenido (casi todo) tiene forma de fecha ``aaaa-mm-dd``/``dd/mm/aaaa``.
+
+        Se evita llamar fecha a rangos tipo ``18-25``: se exigen tres componentes. El orden día/mes
+        ambiguo se interpreta como mes primero.
+        """
+        found = []
+        for col in X.columns:
+            s = X[col]
+            if col in self.exclude_columns or col in self.ordinal_orders:
+                continue
+            if pd.api.types.is_datetime64_any_dtype(s):
+                found.append(col)
+                continue
+            if pd.api.types.is_numeric_dtype(s) or pd.api.types.is_bool_dtype(s):
+                continue
+            values = s.dropna().astype(str)
+            if values.empty:
+                continue
+            if values.str.match(_DATE_SHAPE).mean() < DATE_PARSE_THRESHOLD:
+                continue
+            if self._parse_dates(values).notna().mean() >= DATE_PARSE_THRESHOLD:
+                found.append(col)
+        return found
+
+    def _expand_dates(self, X: pd.DataFrame) -> pd.DataFrame:
+        """Sustituye cada columna de fecha por año, mes y día de la semana (numéricos)."""
+        if not self.date_cols_:
+            return X
+        missing = [c for c in self.date_cols_ if c not in X.columns]
+        if missing:
+            raise ValueError(f"Faltan columnas: {missing}")
+        X = X.copy()
+        for col in self.date_cols_:
+            dt = self._parse_dates(X[col])
+            year, month, weekday = self.date_features_[col]
+            X[year] = dt.dt.year.astype("float64")
+            X[month] = dt.dt.month.astype("float64")
+            X[weekday] = dt.dt.dayofweek.astype("float64")
+        return X.drop(columns=self.date_cols_)
+
+    # ------------------------------ identificadores ------------------------------
+
+    def _is_numeric_id(self, col: str, v: pd.Series) -> bool:
+        """Enteros todos distintos que cubren casi todo su rango (0..N) o con nombre tipo ``id``."""
+        v = v.dropna()
+        n = len(v)
+        if n <= self.max_onehot or v.nunique() != n or not np.allclose(v, np.round(v)):
+            return False
+        span = float(v.max() - v.min()) + 1.0
+        return bool(n / span >= SEQUENTIAL_ID_DENSITY or _ID_NAME.search(str(col)))
+
     # ------------------------------ features ------------------------------
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "TabularPreprocessor":
-        n = len(X)
-        self.fitted_rows_ = n
+        self.fitted_rows_ = len(X)
         self.numeric_cols_, self.onehot_cols_, self.ordinal_cols_, self.dropped_cols_ = [], {}, {}, {}
         self.impute_values_, self.center_, self.scale_ = {}, {}, {}
+        self.coerced_cols_, self.clip_bounds_ = {}, {}
+
+        self.date_cols_ = self._detect_date_cols(X)
+        self.date_features_ = {c: [f"{c}__anio", f"{c}__mes", f"{c}__dia_semana"] for c in self.date_cols_}
+        X = self._expand_dates(X)
+        n = len(X)
 
         for col in X.columns:
             s = X[col]
@@ -334,19 +468,35 @@ class TabularPreprocessor:
             if null_frac > self.max_null_frac:
                 self.dropped_cols_[col] = f"{null_frac:.0%} de nulos en Train"
                 continue
+
+            is_numeric = pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s)
+            if not is_numeric and not pd.api.types.is_bool_dtype(s) and col not in self.ordinal_orders:
+                # Texto con casi todo números ("12.5", "3", pero también "abc", "N/D"): es numérica
+                # con basura, no categórica. Lo no convertible se vuelve nulo y se imputa.
+                coerced = pd.to_numeric(s, errors="coerce")
+                non_null = int(s.notna().sum())
+                ok = int(coerced.notna().sum())
+                if non_null and ok / non_null >= self.numeric_coerce_threshold:
+                    if ok < non_null:
+                        self.coerced_cols_[col] = non_null - ok
+                    s, is_numeric = coerced, True
+
             if s.nunique(dropna=True) <= 1:
                 self.dropped_cols_[col] = "constante en Train"
                 continue
 
-            is_numeric = pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s)
             if is_numeric and col not in self.ordinal_orders:
+                if self._is_numeric_id(col, s):
+                    self.dropped_cols_[col] = "parece un identificador (entero único y consecutivo, o llamado id/index)"
+                    self.coerced_cols_.pop(col, None)
+                    continue
                 self.numeric_cols_.append(col)
                 self.impute_values_[col] = float(s.median())
                 continue
 
             values = s.dropna().astype(str)
-            if col not in self.ordinal_orders and values.nunique() == n and n > self.max_onehot:
-                self.dropped_cols_[col] = "parece un identificador (todos los valores distintos)"
+            if col not in self.ordinal_orders and n > self.max_onehot and values.nunique() >= ID_UNIQUE_FRAC * len(values):
+                self.dropped_cols_[col] = "parece un identificador (casi todos los valores son distintos)"
                 continue
             self.impute_values_[col] = values.mode().iloc[0]
             if col in self.ordinal_orders:
@@ -361,6 +511,16 @@ class TabularPreprocessor:
 
         if not (self.numeric_cols_ or self.onehot_cols_ or self.ordinal_cols_):
             raise ValueError("Después de la limpieza no queda ninguna feature utilizable")
+
+        if self.clip_outliers is not None:
+            lo, hi = self.clip_outliers
+            for col in self.numeric_cols_:
+                v = pd.to_numeric(X[col], errors="coerce").fillna(self.impute_values_[col]).to_numpy(dtype=float)
+                if len(np.unique(v)) <= 2:  # indicadoras 0/1: recortar las colapsaría
+                    continue
+                low, high = np.percentile(v, [lo, hi])
+                if high > low:
+                    self.clip_bounds_[col] = [float(low), float(high)]
 
         scaled = self._ordinal_and_numeric(X)
         for col in scaled.columns:
@@ -381,7 +541,10 @@ class TabularPreprocessor:
         """Columnas numéricas imputadas y ordinales codificadas (sin escalar)."""
         out = {}
         for col in self.numeric_cols_:
-            out[col] = pd.to_numeric(X[col], errors="coerce").fillna(self.impute_values_[col]).astype(float)
+            v = pd.to_numeric(X[col], errors="coerce").fillna(self.impute_values_[col]).astype(float)
+            if col in self.clip_bounds_:  # límites calculados con Train, aplicados igual a Val/Test
+                v = v.clip(*self.clip_bounds_[col])
+            out[col] = v
         for col, order in self.ordinal_cols_.items():
             mapping = {v: i for i, v in enumerate(order)}
             fill = mapping[str(self.impute_values_[col])]
@@ -392,6 +555,7 @@ class TabularPreprocessor:
     def transform(self, X: pd.DataFrame) -> np.ndarray:
         if not self.fitted_rows_:
             raise RuntimeError("Llama a fit() antes de transform()")
+        X = self._expand_dates(X)
         missing = [c for c in self.input_columns if c not in X.columns]
         if missing:
             raise ValueError(f"Faltan columnas: {missing}")
@@ -409,7 +573,15 @@ class TabularPreprocessor:
 
     @property
     def input_columns(self) -> list[str]:
+        """Columnas que consume el modelo, ya con las fechas expandidas (``fecha__anio``…)."""
         return [*self.numeric_cols_, *self.ordinal_cols_, *self.onehot_cols_]
+
+    @property
+    def raw_input_columns(self) -> list[str]:
+        """Columnas que debe traer un DataFrame crudo para :meth:`transform` (fechas sin expandir)."""
+        derived = {name for names in self.date_features_.values() for name in names}
+        raw = [c for c in self.input_columns if c not in derived]
+        return raw + [c for c in self.date_cols_ if any(n in self.input_columns for n in self.date_features_[c])]
 
     @property
     def feature_names(self) -> list[str]:
@@ -461,6 +633,12 @@ class TabularPreprocessor:
             "one_hot": {c: len(v) for c, v in self.onehot_cols_.items()},
             "ordinales": {c: len(v) for c, v in self.ordinal_cols_.items()},
             "descartadas": self.dropped_cols_,
+            "fechas_expandidas": self.date_features_,
+            "numericas_con_valores_invalidos": self.coerced_cols_,
+            "recorte_outliers": {
+                "percentiles": list(self.clip_outliers) if self.clip_outliers else None,
+                "columnas": {c: [round(b, 4) for b in bounds] for c, bounds in self.clip_bounds_.items()},
+            },
             "imputacion": {c: v for c, v in self.impute_values_.items()},
             "n_features": len(self.feature_names),
             "clases": self.classes_,
@@ -475,6 +653,8 @@ class TabularPreprocessor:
     def from_state_dict(cls, state: dict[str, Any]) -> "TabularPreprocessor":
         state = {k: v for k, v in state.items() if k != "type"}
         state["exclude_columns"] = tuple(state.get("exclude_columns", ()))
+        if state.get("clip_outliers") is not None:
+            state["clip_outliers"] = tuple(state["clip_outliers"])
         return cls(**state)
 
 
@@ -584,6 +764,29 @@ class DataBundle:
     def arrays(self, split: Literal["train", "val", "test"]) -> tuple[np.ndarray, np.ndarray]:
         return getattr(self, f"X_{split}"), getattr(self, f"y_{split}")
 
+    @property
+    def class_weights(self) -> np.ndarray | None:
+        """Pesos por clase para clases desbalanceadas, calculados SOLO con Train (``None`` en regresión).
+
+        ``peso_c = N_train / (n_clases * n_train_c)``: 1.0 si hay balance perfecto y >1 para las clases
+        raras. Uso en el motor: ``nn.CrossEntropyLoss(weight=torch.from_numpy(bundle.class_weights))``.
+        """
+        if self.task != "classification":
+            return None
+        counts = np.bincount(self.y_train, minlength=self.n_outputs).astype(float)
+        weights = np.where(counts > 0, len(self.y_train) / (self.n_outputs * np.maximum(counts, 1)), 0.0)
+        return weights.astype(np.float32)
+
+    def class_distribution(self) -> dict[str, dict[str, int]] | None:
+        """Ejemplos por clase en cada partición (``None`` en regresión)."""
+        if self.task != "classification":
+            return None
+        names = self.class_names or []
+        return {
+            s: {str(n): int(c) for n, c in zip(names, np.bincount(self.arrays(s)[1], minlength=self.n_outputs))}
+            for s in ("train", "val", "test")
+        }
+
     def tensor_datasets(self):
         import torch
         from torch.utils.data import TensorDataset
@@ -633,10 +836,22 @@ def prepare_tabular(
     scale_target: bool = True,
     drop_duplicates: bool = True,
     ordinal_orders: dict[str, list[Any]] | None = None,
+    clip_outliers: tuple[float, float] | None = None,
+    stratify_regression: bool = True,
+    drop_conflicting_duplicates: bool = True,
 ) -> DataBundle:
-    """Limpia, parte y preprocesa un DataFrame tabular sin data leakage."""
+    """Limpia, parte y preprocesa un DataFrame tabular sin data leakage.
+
+    Novedades respecto a la versión base (todas opcionales y con valor por defecto):
+
+    * ``clip_outliers=(1, 99)``: recorta las numéricas a esos percentiles *de Train*.
+    * ``stratify_regression``: en regresión, estratifica la partición por cuantiles del objetivo.
+    * ``drop_conflicting_duplicates``: en clasificación, quita las filas con las mismas features y
+      etiquetas distintas (si no, una copia puede caer en Train y otra en Test con otra respuesta).
+    """
     if target not in df.columns:
         raise ValueError(f"La columna objetivo '{target}' no existe")
+    exclude_columns = tuple(exclude_columns)
     cleaning: dict[str, int] = {"filas_originales": len(df)}
 
     # 1) Operaciones por fila (no usan estadísticos de otras filas → no hay leakage).
@@ -647,15 +862,33 @@ def prepare_tabular(
         df = df.drop_duplicates()
         cleaning["duplicados_eliminados"] = before - len(df)
     df = df.reset_index(drop=True)
-    cleaning["filas_utilizables"] = len(df)
 
     task = task or infer_task(df[target])
     if task == "regression" and not pd.api.types.is_numeric_dtype(df[target]):
         raise ValueError(f"'{target}' no es numérica: no se puede usar regresión")
 
+    # Mismas features y distinta etiqueta: ambigüedad que además cruza particiones. También es una
+    # decisión por grupo de filas idénticas, sin estadísticos globales → no hay leakage.
+    cleaning["conflictos_eliminados"] = 0
+    features = [c for c in df.columns if c != target and c not in exclude_columns]
+    if drop_conflicting_duplicates and task == "classification" and features:
+        conflict = df.groupby(features, dropna=False, sort=False)[target].transform("nunique") > 1
+        cleaning["conflictos_eliminados"] = int(conflict.sum())
+        df = df[~conflict].reset_index(drop=True)
+    cleaning["filas_utilizables"] = len(df)
+
     # 2) Partición ANTES de calcular cualquier estadístico.
     y_all = df[target]
-    split = split_indices(len(df), ratios, seed, stratify=y_all.astype(str) if task == "classification" else None)
+    strat, strat_by = None, None
+    if task == "classification":
+        strat, strat_by = y_all.astype(str), "clases"
+    elif stratify_regression:
+        bins = min(REGRESSION_STRAT_BINS, len(df) // 20)  # >=20 filas por cuantil para que Val/Test lo vean
+        if bins >= 2:
+            # El rango (con desempate por orden) evita cuantiles repetidos en objetivos discretos.
+            strat = pd.qcut(y_all.rank(method="first"), q=bins, labels=False).to_numpy()
+            strat_by = f"{bins} cuantiles del objetivo"
+    split = split_indices(len(df), ratios, seed, stratify=strat)
     X_all = df.drop(columns=[target])
     parts = {name: idx for name, idx in zip(("train", "val", "test"), (split.train, split.val, split.test))}
 
@@ -666,8 +899,9 @@ def prepare_tabular(
         max_null_frac=max_null_frac,
         scaling=scaling,
         scale_target=scale_target,
-        exclude_columns=tuple(exclude_columns),
+        exclude_columns=exclude_columns,
         ordinal_orders=dict(ordinal_orders or {}),
+        clip_outliers=clip_outliers,
     ).fit(X_all.iloc[split.train], y_all.iloc[split.train])
 
     arrays: dict[str, tuple[np.ndarray, np.ndarray]] = {}
@@ -681,7 +915,7 @@ def prepare_tabular(
     split = SplitIndices(parts["train"], parts["val"], parts["test"])
 
     raw_test = df.iloc[split.test].reset_index(drop=True)
-    return DataBundle(
+    bundle = DataBundle(
         kind="tabular",
         task=task,
         X_train=arrays["train"][0],
@@ -697,10 +931,13 @@ def prepare_tabular(
         seed=seed,
         report={
             "limpieza": cleaning | {"clase_no_vista_en_train": dropped_unseen},
+            "particion": {"semilla": seed, "estratificada_por": strat_by},
             "preprocesamiento": pre.report(),
             "leakage": leakage_report(split, pre.fitted_rows_),
         },
     )
+    _add_diagnostics(bundle)
+    return bundle
 
 
 def prepare_images(
@@ -724,7 +961,7 @@ def prepare_images(
         arrays[name] = (pre.transform(X_all[idx])[valid], y_enc[valid])
 
     counts = pd.Series(labels).value_counts().sort_index().to_dict()
-    return DataBundle(
+    bundle = DataBundle(
         kind="image",
         task="classification",
         X_train=arrays["train"][0],
@@ -740,10 +977,13 @@ def prepare_images(
         seed=seed,
         report={
             "limpieza": {"imagenes": len(paths), "por_clase": counts},
+            "particion": {"semilla": seed, "estratificada_por": "clases"},
             "preprocesamiento": pre.report(),
             "leakage": leakage_report(split, pre.fitted_rows_),
         },
     )
+    _add_diagnostics(bundle)
+    return bundle
 
 
 def prepare_dataset(source: Any, target: str | None = None, **kwargs: Any) -> DataBundle:
@@ -764,6 +1004,37 @@ def load_builtin(name: str, **kwargs: Any) -> DataBundle:
         return prepare_images(spec["path"], **kwargs)
     kwargs.setdefault("task", spec["task"])
     return prepare_tabular(read_csv(spec["path"]), spec["target"], **kwargs)
+
+
+def _add_diagnostics(bundle: DataBundle) -> None:
+    """Añade al reporte la distribución de clases, los pesos sugeridos y una lista de ``avisos``."""
+    warnings_: list[str] = []
+    dist = bundle.class_distribution()
+    if dist is not None:
+        bundle.report["distribucion_clases"] = dist
+        bundle.report["pesos_de_clase_sugeridos"] = [round(float(w), 4) for w in bundle.class_weights]
+        for part in ("val", "test"):
+            few = {c: n for c, n in dist[part].items() if n < MIN_EVAL_PER_CLASS}
+            if few:
+                detail = ", ".join(f"'{c}': {n}" for c, n in few.items())
+                warnings_.append(
+                    f"{part.capitalize()} tiene menos de {MIN_EVAL_PER_CLASS} ejemplos en algunas clases ({detail}): "
+                    "sus métricas serán poco fiables."
+                )
+        train_counts = [n for n in dist["train"].values() if n > 0]
+        if train_counts and max(train_counts) / min(train_counts) >= IMBALANCE_WARN_RATIO:
+            warnings_.append(
+                f"Clases desbalanceadas en Train ({max(train_counts)} vs {min(train_counts)} ejemplos): "
+                "usa bundle.class_weights en la función de pérdida y no te fíes solo del accuracy."
+            )
+    pre_report = bundle.report.get("preprocesamiento", {})
+    if pre_report.get("numericas_con_valores_invalidos"):
+        cols = ", ".join(f"'{c}' ({n})" for c, n in pre_report["numericas_con_valores_invalidos"].items())
+        warnings_.append(f"Valores no numéricos tratados como nulos en columnas numéricas: {cols}.")
+    conflicts = bundle.report.get("limpieza", {}).get("conflictos_eliminados", 0)
+    if conflicts:
+        warnings_.append(f"Se eliminaron {conflicts} filas con las mismas features y etiquetas distintas.")
+    bundle.report["avisos"] = warnings_
 
 
 def leakage_report(split: SplitIndices, fitted_rows: int) -> dict[str, Any]:
