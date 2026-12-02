@@ -80,9 +80,21 @@ def test_invalid_improvement_options(tmp_path, bad):
         engine.train(dm.load_builtin("Iris"), _config(tmp_path, epochs=1, **bad))
 
 
-def test_class_weights_inverse_frequency():
-    w = engine._class_weights(np.array([0, 0, 0, 1]), 3)
-    np.testing.assert_allclose(w.numpy(), [4 / (2 * 3), 4 / (2 * 1), 0.0], rtol=1e-6)
+def test_engine_uses_bundle_class_weights(tmp_path, monkeypatch):
+    """El motor no recalcula los pesos: usa los del Data Manager (ajustados solo con Train)."""
+    bundle = dm.load_builtin("Iris", seed=0)
+    seen = {}
+    original = nn.CrossEntropyLoss
+
+    def spy(*args, weight=None, **kwargs):
+        seen["weight"] = weight
+        return original(*args, weight=weight, **kwargs)
+
+    monkeypatch.setattr(engine.nn, "CrossEntropyLoss", spy)
+    engine.train(bundle, _config(tmp_path, epochs=1, hidden_layers=(8,), class_weights=True))
+    np.testing.assert_allclose(seen["weight"].numpy(), bundle.class_weights, rtol=1e-6)
+    engine.train(bundle, _config(tmp_path, epochs=1, hidden_layers=(8,)))
+    assert seen["weight"] is None  # apagado por defecto
 
 
 # ----------------------------- datos -----------------------------
@@ -104,12 +116,18 @@ def test_augmentation_only_touches_train(tmp_path, monkeypatch):
     assert sum(calls) == len(bundle.y_train)  # nunca se aumentan Val ni Test
 
 
-def test_class_balance_report():
-    balanced = dm.class_balance(np.array([0, 1, 0, 1]), ["a", "b"])
-    skewed = dm.class_balance(np.array([0] * 10 + [1]), ["a", "b"])
-    assert not balanced["desbalanceado"]
-    assert skewed["desbalanceado"] and skewed["razon_mayor_menor"] == 10.0 and "aviso" in skewed
-    assert "balance" in dm.load_builtin("Iris").report
+def test_imbalance_warning_reaches_the_ui(monkeypatch, tmp_path):
+    monkeypatch.setenv("AUTOML_ENGINE", "tests.fake_engine")
+    import app
+
+    df = pd.read_csv(dm.DATASETS_DIR / "winequality-red.csv", sep=";")
+    path = tmp_path / "wine.csv"
+    df.to_csv(path, index=False)
+    raw = {"kind": "tabular", "path": str(path), "name": "wine.csv"}
+    bundle, md, report, _dist = app.prepare_data(raw, "quality", "classification", [], 42, 28, 10, "standard", True)
+    assert report["avisos"] and all(f"⚠️ {a}" in md for a in report["avisos"])
+    assert "Pesos por clase" in md
+    assert "balance" not in report  # un solo reporte de balance: el del Data Manager
 
 
 # ----------------------------- métricas -----------------------------
