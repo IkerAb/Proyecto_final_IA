@@ -115,7 +115,7 @@ que antes; un checkpoint viejo se sigue cargando):
 | `batch_norm` | BatchNorm tras cada capa lineal/convolucional | redes más profundas, imágenes |
 | `lr_scheduler="plateau"` | divide el learning rate entre 2 si `val_loss` se estanca | entrenamientos largos |
 | `grad_clip` | recorta la norma del gradiente | learning rates altos, pérdidas que se disparan |
-| `class_weights` | pesa la pérdida con el inverso de la frecuencia de cada clase en Train | clases desbalanceadas |
+| `class_weights` | pesa la pérdida con `bundle.class_weights` (inverso de la frecuencia en Train, del Data Manager) | clases desbalanceadas |
 | `augment` | desplazamientos (±10 %) y rotaciones (±10°) de las imágenes de **Train** | pocos ejemplos por clase |
 
 Comparación en Test con 3 semillas (partición + inicialización):
@@ -124,7 +124,7 @@ Comparación en Test con 3 semillas (partición + inicialización):
 |---|---|---|---|
 | MNIST (2000) | accuracy 0.950 ± 0.004 | **0.978 ± 0.002** | augment + batch_norm + plateau |
 | Iris | accuracy 0.933 ± 0.000 | 0.933 ± 0.000 | batch_norm + plateau (sin ganancia) |
-| Wine Quality | RMSE 0.691 ± 0.022 | 0.697 ± 0.023 | batch_norm + plateau (sin ganancia) |
+| Wine Quality | RMSE 0.620 ± 0.010 | 0.622 ± 0.012 | batch_norm + plateau (sin ganancia) |
 
 Por eso solo el preset de MNIST las activa.
 
@@ -138,7 +138,7 @@ ganador, igual que en un entrenamiento manual.
 ### 3. UI, métricas y benchmarks
 
 - **Pestañas**: 1 Datos (vista previa, objetivo, tarea, columnas a excluir, opciones de
-  preprocesamiento, reporte y aviso de clases desbalanceadas) → 2 Entrenamiento (hiperparámetros,
+  preprocesamiento, reporte y los `avisos` del Data Manager) → 2 Entrenamiento (hiperparámetros,
   mejoras opcionales, curva Train vs Val en vivo) → AutoML (búsqueda con tabla de intentos en
   vivo; el ganador se carga en la pestaña 2) → 3 Evaluación en Test (métricas, matriz de confusión,
   métricas por clase o predicho vs real, descarga del `.pt`, exportación JSON + CSV) →
