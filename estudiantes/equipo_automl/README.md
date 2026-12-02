@@ -71,9 +71,20 @@ CSV / ZIP ──► data_manager ──► DataBundle ──► trainer_engine �
   >50 % nulos; imputación por mediana/moda; one-hot (≤10 categorías) u ordinal (más categorías u
   orden explícito); estandarización o min-max; estandarización del objetivo en regresión;
   normalización por canal en imágenes.
+- **Limpieza robusta** (todo se decide con Train): una columna de texto con ≥90 % de valores
+  numéricos se trata como numérica (lo no convertible pasa a nulo y se imputa); se descartan IDs
+  numéricos consecutivos o llamados `id`/`index` y texto con ≥90 % de valores únicos; las columnas
+  de fecha (`aaaa-mm-dd`, `dd/mm/aaaa`) se expanden a año, mes y día de la semana.
+- **Partición estratificada también en regresión** (por cuantiles del objetivo) y Val/Test con
+  tamaños equilibrados. Se eliminan las filas con las mismas features y etiquetas distintas
+  (`drop_conflicting_duplicates`, solo clasificación).
+- **Opcional**: `clip_outliers=(1, 99)` recorta las numéricas a esos percentiles de Train.
+- **Desbalance**: `bundle.class_weights` (calculados solo con Train, para
+  `nn.CrossEntropyLoss(weight=...)`), distribución de clases por partición y una lista `avisos`
+  en el reporte (clases con pocos ejemplos en Val/Test, desbalance, valores inválidos, conflictos).
 - `DataBundle` entrega arreglos `float32`, `input_shape`, `n_outputs`, `class_names`,
-  `dataloaders(batch_size)`, filas/imágenes crudas de Test para la UI y un reporte con las
-  comprobaciones de leakage.
+  `class_weights`, `dataloaders(batch_size)`, filas/imágenes crudas de Test para la UI y un reporte
+  con las comprobaciones de leakage.
 
 ### 2. Motor de entrenamiento (`trainer_engine.py`)
 
