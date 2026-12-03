@@ -16,3 +16,5 @@ ts	phase	decision	why	evidence	result
 2026-12-03T02:17:16Z	verify	re-ran smoke_pipeline_hoy after push; SMOKE_OK	prove-it-works on real artifact at tip	/tmp/smoke-final.txt	VERIFIED
 2026-12-03T02:18:58Z	followup	gap agent flagged tune scripts still on class_weight string after PR8 sync	TypeError against TrainConfig.class_weights bool	bc-d9cb264f-fd5a-5fd9-89b2-6e4ce434b1ce /tmp/origin-gh-gap.md	acted
 2026-12-03T02:18:58Z	followup	migrated auto_tune+matriz to class_weights bool; restored CSV header guard + minority test	migrate callers then delete legacy; keep report none|balanced labels	94 pytest; /tmp/autotune-smoke.txt	tests green
+2026-12-03T02:19:58Z	followup	cherry-picked PR7 unique commit 4e21a05 onto PR8 tip	inventory restore order; GitHub PR7 still CONFLICTING but local clean	bc-4a8d1e75-40c5-54f7-a349-e4dece52ab9d 4e21a05	landed
+2026-12-03T02:19:58Z	followup	adapted minority test for bundle.class_weights; 94 pytest + SMOKE_OK	trainer no longer has _class_weights	/tmp/pytest-after-4e21a05.txt	tests green

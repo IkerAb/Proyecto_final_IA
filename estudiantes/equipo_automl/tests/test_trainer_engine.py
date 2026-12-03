@@ -205,6 +205,16 @@ def test_class_weights_raises_minority_recall_vs_none():
         X_test = X[160:]
         y_test = y[160:]
 
+        @property
+        def class_weights(self):
+            counts = np.bincount(self.y_train, minlength=self.n_outputs).astype(float)
+            weights = np.where(
+                counts > 0,
+                len(self.y_train) / (self.n_outputs * np.maximum(counts, 1)),
+                0.0,
+            )
+            return weights.astype(np.float32)
+
         def arrays(self, split: str):
             if split == "train":
                 return X[:140], y[:140]
