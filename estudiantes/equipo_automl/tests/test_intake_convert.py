@@ -7,6 +7,7 @@ import zipfile
 from pathlib import Path
 
 import pandas as pd
+import polars as pl
 import pytest
 
 from intake import convert
@@ -83,7 +84,7 @@ def test_json_to_csv(fixtures: Path):
 
 
 def test_no_mutation_without_confirm(fixtures: Path):
-    df = pd.DataFrame({"a": ["1,5", "2,0"], "target": ["si", "no"]})
+    df = pl.DataFrame({"a": ["1,5", "2,0"], "target": ["si", "no"]})
     edit = ProposedEdit(
         id="decimal_comma_a",
         op="replace_decimal_comma",
@@ -91,11 +92,11 @@ def test_no_mutation_without_confirm(fixtures: Path):
         requires_confirm=True,
     )
     out, log = apply_dataframe_edits(df, [edit], confirmed_ids=set())
-    assert out["a"].tolist() == ["1,5", "2,0"]
+    assert out["a"].to_list() == ["1,5", "2,0"]
     assert log[0]["applied"] is False
 
     out2, log2 = apply_dataframe_edits(df, [edit], confirmed_ids={"decimal_comma_a"})
-    assert out2["a"].tolist() == ["1.5", "2.0"]
+    assert out2["a"].to_list() == ["1.5", "2.0"]
     assert log2[0]["applied"] is True
 
 

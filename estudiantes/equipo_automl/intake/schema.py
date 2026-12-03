@@ -19,6 +19,7 @@ CatalogOp = Literal[
     "flatten_json_once",
     "set_image_label_source",
     "reject_file",
+    "read_text_table",
 ]
 
 EDIT_CATALOG: frozenset[str] = frozenset(
@@ -33,6 +34,7 @@ EDIT_CATALOG: frozenset[str] = frozenset(
         "flatten_json_once",
         "set_image_label_source",
         "reject_file",
+        "read_text_table",
     }
 )
 

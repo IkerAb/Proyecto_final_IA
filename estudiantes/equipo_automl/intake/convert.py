@@ -1,9 +1,8 @@
-"""Traductores deterministas: familias conocidas → CSV o ZIP <clase>/<imagen>."""
+"""Traductores deterministas: familias conocidas → CSV o ZIP <clase>/<imagen>. Tablas con polars."""
 
 from __future__ import annotations
 
 import gzip
-import io
 import json
 import shutil
 import tempfile
@@ -11,52 +10,86 @@ import zipfile
 from pathlib import Path
 from typing import Any, Literal
 
-import pandas as pd
+import polars as pl
 
+from intake import lectura
 from intake.schema import ProposedEdit
 from intake.transforms import apply_dataframe_edits
 
 Family = Literal[
     "csv",
     "zip",
+    "zip_tabular",
     "xlsx",
     "tsv",
-    "txt",
+    "texto",
     "json",
     "jsonl",
     "gzip_delimited",
     "tar_images",
     "image_folder",
+    "numbers",
     "unknown",
 ]
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp"}
 
+# Formatos que no se pueden leer sin una librería extra: el gate explica cómo exportarlos.
+EXPORT_HINTS = {
+    "numbers": "es un archivo de Apple Numbers{disfraz}. Ábrelo en Numbers y usa Archivo → Exportar a → CSV "
+               "(o Excel) y súbelo de nuevo.",
+    ".xls": "es un Excel antiguo (.xls). Ábrelo y guárdalo como .xlsx o CSV.",
+    ".ods": "es una hoja de LibreOffice (.ods). Guárdala como .xlsx o CSV.",
+    ".parquet": "es Parquet. Expórtalo a CSV (por ejemplo, df.write_csv en polars).",
+    ".pdf": "es un PDF: no tiene una tabla legible. Exporta la tabla original a CSV o Excel.",
+}
+
 
 def detect_family(path: Path) -> Family:
+    """Familia por extensión y, cuando la extensión engaña, por contenido (Numbers con nombre .csv,
+    un ZIP que trae una tabla en vez de imágenes, un texto con extensión desconocida)."""
     path = Path(path)
     if path.is_dir():
         return "image_folder"
     suffix = path.suffix.lower()
+    if suffix == ".numbers" or es_numbers(path):
+        return "numbers"
     if suffix == ".csv":
         return "csv"
     if suffix == ".zip":
-        return "zip"
+        return "zip_tabular" if (not _zip_tiene_imagenes(path) and lectura.tabla_en_zip(path)) else "zip"
     if suffix == ".xlsx":
         return "xlsx"
     if suffix == ".tsv":
         return "tsv"
-    if suffix in {".txt", ".dat"}:
-        return "txt"
     if suffix == ".json":
         return "json"
     if suffix == ".jsonl":
         return "jsonl"
+    if suffix in {".tar", ".tgz"} or path.name.lower().endswith(".tar.gz"):
+        return "tar_images"
     if suffix == ".gz":
         return "gzip_delimited"
-    if suffix in {".tar", ".tgz"} or path.name.endswith(".tar.gz"):
-        return "tar_images"
+    if suffix in lectura.TEXT_SUFFIXES or (suffix not in EXPORT_HINTS and lectura.es_texto(path)):
+        return "texto"
     return "unknown"
+
+
+def es_numbers(path: Path) -> bool:
+    """Un documento de Numbers es un ZIP con ``Index/Document.iwa`` (aunque se llame .csv)."""
+    path = Path(path)
+    if not path.is_file() or not zipfile.is_zipfile(path):
+        return False
+    with zipfile.ZipFile(path) as zf:
+        return any(n.startswith("Index/") and n.endswith(".iwa") for n in zf.namelist())
+
+
+def _zip_tiene_imagenes(path: Path) -> bool:
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return any(Path(n).suffix.lower() in IMAGE_EXTENSIONS for n in zf.namelist())
+    except zipfile.BadZipFile:
+        return False
 
 
 def workdir() -> Path:
@@ -102,18 +135,21 @@ def convert_to_accepted(
         _pack_images(path, artifact, label_source=label_source)
         return artifact, "image", [{"op": "pack_images", "applied": True, "label_source": label_source}]
 
+    if family in ("texto", "zip_tabular"):
+        df, receta = _load_with_recipe(path, edits=edits, confirmed=confirmed)
+        df, log = apply_dataframe_edits(df, edits, confirmed_ids=confirmed)
+        log.insert(0, {"op": "read_text_table", "applied": True, "receta": receta.to_dict()})
+        return _write_csv(df, out_dir / f"{path.stem}.csv"), "tabular", log
+
     if family == "xlsx":
         df, log = _load_xlsx(path, sheet=sheet, edits=edits, confirmed=confirmed)
-        artifact = out_dir / f"{path.stem}.csv"
-        df.to_csv(artifact, index=False)
-        return artifact, "tabular", log
+        return _write_csv(df, out_dir / f"{path.stem}.csv"), "tabular", log
 
-    if family in ("tsv", "txt", "gzip_delimited"):
+    if family in ("tsv", "gzip_delimited"):
         df = _load_delimited(path, family=family)
         df, log = apply_dataframe_edits(df, edits, confirmed_ids=confirmed)
-        artifact = out_dir / f"{path.stem}.csv"
-        df.to_csv(artifact, index=False)
-        return artifact, "tabular", log
+        stem = path.name[: -len(".gz")] if family == "gzip_delimited" else path.name
+        return _write_csv(df, out_dir / f"{Path(stem).stem}.csv"), "tabular", log
 
     if family in ("json", "jsonl"):
         df, nested = _load_jsonish(path, family=family)
@@ -122,9 +158,7 @@ def convert_to_accepted(
         if nested:
             df = _flatten_once(df)
         df, log = apply_dataframe_edits(df, edits, confirmed_ids=confirmed)
-        artifact = out_dir / f"{path.stem}.csv"
-        df.to_csv(artifact, index=False)
-        return artifact, "tabular", log
+        return _write_csv(df, out_dir / f"{path.stem}.csv"), "tabular", log
 
     if family in ("tar_images", "image_folder"):
         label_source = _confirmed_label_source(edits, confirmed) or "parent_folder"
@@ -145,14 +179,14 @@ def list_xlsx_sheets(path: Path) -> list[str]:
         wb.close()
 
 
-def peek_dataframe(path: Path, family: Family, *, sheet: str | None = None, n: int = 8) -> pd.DataFrame:
+def peek_dataframe(path: Path, family: Family, *, sheet: str | None = None, n: int = 8) -> pl.DataFrame:
     if family == "xlsx":
         sheets = list_xlsx_sheets(path)
         use = sheet or (sheets[0] if len(sheets) == 1 else None)
         if use is None:
             raise ValueError("xlsx con varias hojas: indica sheet")
-        return pd.read_excel(path, sheet_name=use, engine="openpyxl").head(n)
-    if family in ("tsv", "txt", "gzip_delimited"):
+        return _read_sheet(path, use).head(n)
+    if family in ("tsv", "gzip_delimited"):
         return _load_delimited(path, family=family).head(n)
     if family in ("json", "jsonl"):
         df, _ = _load_jsonish(path, family=family)
@@ -162,9 +196,13 @@ def peek_dataframe(path: Path, family: Family, *, sheet: str | None = None, n: i
     raise ValueError(f"peek no soporta familia {family}")
 
 
-def read_native_csv(path: Path) -> pd.DataFrame:
-    """Misma lectura para el vistazo del gate y para aplicar ediciones confirmadas."""
-    return pd.read_csv(path)
+def read_native_csv(path: Path) -> pl.DataFrame:
+    """Misma lectura para el vistazo del gate, para aplicar ediciones confirmadas y (por usar la
+    misma detección de separador y encabezado) para la carga final en ``data_manager.read_csv``."""
+    texto = lectura.leer_texto(path)
+    if texto is None:
+        raise ValueError("El archivo no es texto: no parece un CSV.")
+    return lectura.leer(texto, lectura.receta_csv_nativa(texto))
 
 
 def convert_native_csv(
@@ -178,9 +216,45 @@ def convert_native_csv(
     df = read_native_csv(path)
     df, log = apply_dataframe_edits(df, edits, confirmed_ids=confirmed_ids)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    artifact = dest_dir / f"{Path(path).stem}.csv"
-    df.to_csv(artifact, index=False)
-    return artifact, log
+    return _write_csv(df, dest_dir / f"{Path(path).stem}.csv"), log
+
+
+def text_source(path: Path, family: Family) -> tuple[str, str | None, str | None]:
+    """``(texto, documentacion, miembro)`` de un archivo de texto o de un ZIP con una tabla."""
+    if family == "zip_tabular":
+        found = lectura.tabla_en_zip(path)
+        if not found:
+            raise ValueError("El ZIP no trae una tabla de texto.")
+        miembro, desc = found
+        texto = lectura.leer_miembro(path, miembro)
+        if texto is None:
+            raise ValueError(f"«{miembro}» dentro del ZIP no es texto.")
+        return texto, (lectura.leer_miembro(path, desc) if desc else None), miembro
+    texto = lectura.leer_texto(path)
+    if texto is None:
+        raise ValueError("El archivo no es texto.")
+    return texto, None, None
+
+
+def _load_with_recipe(
+    path: Path, *, edits: list[ProposedEdit], confirmed: set[str]
+) -> tuple[pl.DataFrame, lectura.Receta]:
+    edit = next((e for e in edits if e.op == "read_text_table"), None)
+    if edit is None:
+        raise ValueError("Falta decidir cómo leer el archivo (read_text_table).")
+    if edit.requires_confirm and edit.id not in confirmed:
+        raise ValueError(f"No confirmaste cómo leer el archivo: {edit.preview or 'lectura propuesta'}")
+    receta = lectura.Receta.from_dict(edit.args.get("receta") or {})
+    miembro = edit.args.get("miembro")
+    texto = lectura.leer_miembro(path, miembro) if miembro else lectura.leer_texto(path)
+    if texto is None:
+        raise ValueError("El archivo no es texto.")
+    return lectura.leer(texto, receta), receta
+
+
+def _write_csv(df: pl.DataFrame, artifact: Path) -> Path:
+    df.write_csv(artifact)
+    return artifact
 
 
 def _confirmed_label_source(edits: list[ProposedEdit], confirmed: set[str]) -> str | None:
@@ -200,13 +274,20 @@ def _confirmed(edits: list[ProposedEdit], confirmed: set[str], op: str) -> bool:
     return False
 
 
+def _read_sheet(path: Path, sheet: str) -> pl.DataFrame:
+    try:
+        return pl.read_excel(path, sheet_name=sheet, engine="openpyxl", infer_schema_length=None)
+    except pl.exceptions.NoDataError as exc:
+        raise ValueError(f"La hoja «{sheet}» está vacía") from exc
+
+
 def _load_xlsx(
     path: Path,
     *,
     sheet: str | None,
     edits: list[ProposedEdit],
     confirmed: set[str],
-) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
+) -> tuple[pl.DataFrame, list[dict[str, Any]]]:
     sheets = list_xlsx_sheets(path)
     if sheet is None:
         for edit in edits:
@@ -220,27 +301,31 @@ def _load_xlsx(
             raise ValueError(f"xlsx con varias hojas {sheets}: hace falta select_sheet")
     if sheet not in sheets:
         raise ValueError(f"hoja inexistente: {sheet}")
-    df = pd.read_excel(path, sheet_name=sheet, engine="openpyxl")
-    df, log = apply_dataframe_edits(df, edits, confirmed_ids=confirmed)
+    df, log = apply_dataframe_edits(_read_sheet(path, sheet), edits, confirmed_ids=confirmed)
     log.insert(0, {"op": "select_sheet", "applied": True, "sheet": sheet})
     return df, log
 
 
-def _load_delimited(path: Path, *, family: Family) -> pd.DataFrame:
+def _load_delimited(path: Path, *, family: Family) -> pl.DataFrame:
     if family == "gzip_delimited":
-        raw = gzip.open(path, "rt", encoding="utf-8", errors="replace").read()
+        with gzip.open(path, "rb") as fh:
+            texto = lectura.decodificar(fh.read())
     else:
-        raw = path.read_text(encoding="utf-8", errors="replace")
-    lines = raw.splitlines()
+        texto = lectura.leer_texto(path)
+    if texto is None:
+        raise ValueError("El archivo no es texto.")
     # Quita preámbulo # y sep= sin mutar celdas de datos.
-    while lines and (lines[0].lstrip().startswith("#") or lines[0].lstrip().lower().startswith("sep=")):
-        lines = lines[1:]
-    text = "\n".join(lines)
-    sep = "\t" if family == "tsv" else None
-    return pd.read_csv(io.StringIO(text), sep=sep, engine="python")
+    lineas = texto.splitlines()
+    while lineas and (lineas[0].lstrip().startswith("#") or lineas[0].lstrip().lower().startswith("sep=")):
+        lineas = lineas[1:]
+    texto = "\n".join(lineas)
+    receta = lectura.receta_csv_nativa(texto)
+    if family == "tsv":
+        receta.separador = "tab"
+    return lectura.leer(texto, receta)
 
 
-def _load_jsonish(path: Path, *, family: Family) -> tuple[pd.DataFrame, bool]:
+def _load_jsonish(path: Path, *, family: Family) -> tuple[pl.DataFrame, bool]:
     if family == "jsonl":
         rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     else:
@@ -257,23 +342,21 @@ def _load_jsonish(path: Path, *, family: Family) -> tuple[pd.DataFrame, bool]:
             rows = payload
         else:
             raise ValueError("JSON raíz no es objeto ni lista")
-    nested = any(isinstance(v, (dict, list)) for row in rows if isinstance(row, dict) for v in row.values())
+    if any(not isinstance(row, dict) for row in rows):
+        raise ValueError("cada fila JSON debe ser un objeto")
+    nested = any(isinstance(v, (dict, list)) for row in rows for v in row.values())
     if nested:
         # Materializa como strings JSON para no inventar columnas hasta flatten confirmado.
-        flat_rows = []
-        for row in rows:
-            if not isinstance(row, dict):
-                raise ValueError("cada fila JSON debe ser un objeto")
-            flat_rows.append(
-                {k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v) for k, v in row.items()}
-            )
-        return pd.DataFrame(flat_rows), True
-    return pd.DataFrame(rows), False
+        rows = [
+            {k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v) for k, v in row.items()}
+            for row in rows
+        ]
+    return pl.from_dicts(rows, infer_schema_length=None, strict=False), nested
 
 
-def _flatten_once(df: pd.DataFrame) -> pd.DataFrame:
+def _flatten_once(df: pl.DataFrame) -> pl.DataFrame:
     records = []
-    for _, row in df.iterrows():
+    for row in df.iter_rows(named=True):
         base: dict[str, Any] = {}
         for key, value in row.items():
             if isinstance(value, str) and value[:1] in "{[":
@@ -293,7 +376,7 @@ def _flatten_once(df: pd.DataFrame) -> pd.DataFrame:
             else:
                 base[str(key)] = value
         records.append(base)
-    return pd.DataFrame(records)
+    return pl.from_dicts(records, infer_schema_length=None, strict=False)
 
 
 def _pack_images(source: Path, dest_zip: Path, *, label_source: str) -> None:

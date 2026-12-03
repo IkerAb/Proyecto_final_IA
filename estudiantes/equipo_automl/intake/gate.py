@@ -2,19 +2,25 @@
 
 Todo upload pasa por heurística y LLM. CSV y ZIP nativos se reescriben solo
 si una edición confirmada cambia el archivo.
+
+Los archivos de texto con una tabla (``.txt``, ``.dat``, ``.data``, ``.md``, un CSV con separador
+o líneas de título raras, un ZIP con datos y su ``.names``…) pasan por una **receta de lectura**:
+Qwen elige cómo leerlos entre opciones cerradas, el código lee con polars y, si la lectura no es la
+de un CSV normal, el usuario la confirma (edición ``read_text_table``).
 """
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
+import polars as pl
 
-from intake import convert
+from intake import convert, lectura
 from intake.context_loader import get_context
-from intake.llm_client import propose_decision
+from intake.llm_client import propose_column_names, propose_decision, propose_reading
 from intake.schema import IntakeResult, ProposedEdit, Question
 
 _ID_PAT = re.compile(r"(^id$|_id$|^uuid$)", re.I)
@@ -29,6 +35,8 @@ _TABLE_MUTATIONS = frozenset(
     }
 )
 _NATIVE_BY_SUFFIX = {".csv": "csv", ".zip": "zip"}
+_RECIPE_FAMILIES = frozenset({"texto", "zip_tabular"})
+_READ_EDIT_ID = "leer_tabla"
 
 
 def run_intake(
@@ -62,17 +70,38 @@ def run_intake(
         )
 
     family = convert.detect_family(path)
-    if family not in _accepted_families(ctx):
+    hint = _export_hint(path, family)
+    if hint or family not in _accepted_families(ctx):
         return IntakeResult(
             status="rejected",
             family=family,
             source_name=path.name,
             source_path=str(path),
-            reason=f"No hay un traductor para {path.suffix or family}.",
+            reason=hint or f"No hay un traductor para {path.suffix or family}.",
             llm={"used": False, "provider": "none", "calls": 0},
         )
+    if family == "csv" and not _plain_csv(path):
+        # Separador o encabezado que la lectura normal no entiende, o líneas de título antes de la
+        # tabla: se lee con receta (y se reescribe) en vez de pasarlo tal cual a data_manager.
+        family = "texto"
 
-    summary, heuristic = _build_heuristic(path, family)
+    tabla = None
+    read_meta: dict[str, Any] = {}
+    if family in _RECIPE_FAMILIES:
+        try:
+            tabla, read_edit, read_meta = _reading_edit(path, family, answers)
+        except ValueError as exc:
+            return IntakeResult(
+                status="rejected",
+                family=family,
+                source_name=path.name,
+                source_path=str(path),
+                reason=f"No encontré una tabla legible en «{path.name}». {exc}",
+                llm=read_meta or {"used": False, "provider": "none", "calls": 0},
+            )
+        answers["receta_lectura"] = json.dumps(read_edit.args, ensure_ascii=False)
+
+    summary, heuristic = _build_heuristic(path, family, tabla=tabla)
     # Incorpora respuestas ya dadas al heuristic (p. ej. sheet)
     if "sheet" in answers:
         heuristic = _inject_sheet_answer(heuristic, answers["sheet"])
@@ -97,6 +126,12 @@ def run_intake(
     decision, llm_meta = propose_decision(summary, heuristic)
     questions = [Question.from_dict(q) for q in decision.get("questions") or []]
     edits = [ProposedEdit.from_dict(e) for e in decision.get("proposed_edits") or []]
+    if tabla is not None:
+        # La lectura la arma el código (con la receta de Qwen); el LLM de decisión no la toca.
+        edits = [read_edit, *[e for e in edits if e.op != "read_text_table"]]
+    if read_meta:
+        llm_meta = {**llm_meta, "lectura": read_meta,
+                    "calls": int(llm_meta.get("calls") or 0) + int(read_meta.get("calls") or 0)}
     if "image_label_source" in answers:
         for edit in edits:
             if edit.op == "set_image_label_source":
@@ -204,6 +239,94 @@ def run_intake(
         suggested_task=decision.get("suggested_task"),
         suggested_exclude=list(decision.get("suggested_exclude") or []),
     )
+
+
+def _export_hint(path: Path, family: str) -> str | None:
+    """Mensaje para formatos que no se leen sin una librería extra (Numbers, .xls, .ods…)."""
+    if family == "numbers":
+        disfraz = f" aunque termine en {path.suffix}" if path.suffix.lower() not in ("", ".numbers") else ""
+        return f"«{path.name}» " + convert.EXPORT_HINTS["numbers"].format(disfraz=disfraz)
+    if family == "unknown" and path.suffix.lower() in convert.EXPORT_HINTS:
+        return f"No hay un traductor para {path.suffix.lower()}: «{path.name}» {convert.EXPORT_HINTS[path.suffix.lower()]}"
+    return None
+
+
+def _plain_csv(path: Path) -> bool:
+    """El CSV se lee bien con la detección de ``data_manager`` y no trae líneas de título."""
+    texto = lectura.leer_texto(path)
+    if texto is None:
+        return False
+    nativa = lectura.receta_csv_nativa(texto)
+    try:
+        lectura.leer(texto, nativa, limite=50)
+    except ValueError:
+        return False
+    reglas = lectura.receta_heuristica(texto)
+    return reglas.saltar == 0 and reglas.formato == "delimitado" and reglas.separador == nativa.separador
+
+
+def _reading_edit(
+    path: Path, family: str, answers: dict[str, str]
+) -> tuple[pl.DataFrame, ProposedEdit, dict[str, Any]]:
+    """Receta de lectura (Qwen si está, si no reglas), la tabla leída y la edición a confirmar.
+
+    Si el usuario ya vio una receta (viene en ``answers["receta_lectura"]``), se reutiliza: así lo
+    que confirma es exactamente lo que se aplica, sin volver a preguntarle a Qwen.
+    """
+    texto, descripcion, miembro = convert.text_source(path, family)
+    meta: dict[str, Any] = {}
+    if answers.get("receta_lectura"):
+        guardada = json.loads(answers["receta_lectura"])
+        receta = lectura.Receta.from_dict(guardada.get("receta") or {})
+        tabla = lectura.leer(texto, receta)
+    else:
+        reglas = lectura.receta_heuristica(texto, descripcion)
+        sugerida, meta = propose_reading(path.name if not miembro else f"{path.name}/{miembro}",
+                                         lectura.muestra_numerada(texto), descripcion, reglas.to_dict())
+        receta, tabla = _best_recipe(texto, reglas, sugerida)
+        if not receta.encabezado and not receta.nombres and descripcion:
+            # Sin encabezado y la documentación no es una lista numerada: pregunta enfocada a Qwen.
+            nombres, names_meta = propose_column_names(descripcion, [list(r) for r in tabla.head(5).rows()])
+            if nombres:
+                receta.nombres = nombres
+                tabla = lectura.leer(texto, receta)
+            if names_meta.get("calls"):
+                meta = {**meta, "nombres": names_meta, "calls": int(meta.get("calls") or 0) + 1}
+    edit = ProposedEdit(
+        id=_READ_EDIT_ID,
+        op="read_text_table",
+        args={"receta": receta.to_dict(), "miembro": miembro},
+        preview=lectura.describir(receta, tabla, tabla.height),
+        requires_confirm=not receta.es_trivial(),
+    )
+    return tabla, edit, meta
+
+
+def _best_recipe(
+    texto: str, reglas: lectura.Receta, sugerida: dict[str, Any] | None
+) -> tuple[lectura.Receta, pl.DataFrame]:
+    """La receta de Qwen si se puede leer y no pierde columnas frente a las reglas; si no, las reglas.
+    Si una no trae nombres y la otra sí (con el número correcto de columnas), se aprovechan."""
+    try:
+        tabla_reglas = lectura.leer(texto, reglas)
+    except ValueError:
+        tabla_reglas = None
+    elegida, tabla = reglas, tabla_reglas
+    if sugerida:
+        try:
+            qwen = lectura.Receta.from_dict(sugerida)
+            tabla_qwen = lectura.leer(texto, qwen)
+            if tabla_reglas is None or tabla_qwen.width >= tabla_reglas.width:
+                elegida, tabla = qwen, tabla_qwen
+        except ValueError:
+            pass
+    if tabla is None:
+        lectura.leer(texto, reglas)  # lanza el ValueError con el motivo
+    otra = reglas if elegida is not reglas else None
+    if otra and not elegida.encabezado and not elegida.nombres and len(otra.nombres) == tabla.width:
+        elegida.nombres = otra.nombres
+        tabla = lectura.leer(texto, elegida)
+    return elegida, tabla
 
 
 def _accepted_families(ctx: dict[str, Any]) -> set[str]:
@@ -349,7 +472,9 @@ def _inject_label_source(heuristic: dict[str, Any], label_source: str) -> dict[s
     return out
 
 
-def _build_heuristic(path: Path, family: str) -> tuple[dict[str, Any], dict[str, Any]]:
+def _build_heuristic(
+    path: Path, family: str, *, tabla: pl.DataFrame | None = None
+) -> tuple[dict[str, Any], dict[str, Any]]:
     questions: list[dict[str, Any]] = []
     edits: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
@@ -401,7 +526,13 @@ def _build_heuristic(path: Path, family: str) -> tuple[dict[str, Any], dict[str,
             )
             edits.extend(more_edits)
 
-    elif family in ("tsv", "txt", "gzip_delimited", "json", "jsonl"):
+    elif family in _RECIPE_FAMILIES and tabla is not None:
+        columns, sample_rows, warnings, suggested_target, suggested_exclude, more_edits = _table_signals(
+            tabla.head(sample_n), candidates
+        )
+        edits.extend(more_edits)
+
+    elif family in ("tsv", "gzip_delimited", "json", "jsonl"):
         if family in ("json", "jsonl"):
             df, nested = convert._load_jsonish(path, family=family)  # noqa: SLF001 — peek interno
             if nested:
@@ -481,11 +612,11 @@ def _build_heuristic(path: Path, family: str) -> tuple[dict[str, Any], dict[str,
 
 
 def _table_signals(
-    df: pd.DataFrame,
+    df: pl.DataFrame,
     target_candidates: list[str],
 ) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]], str | None, list[str], list[dict[str, Any]]]:
     columns = [str(c) for c in df.columns]
-    sample_rows = df.head(8).astype(object).where(pd.notnull(df.head(8)), None).to_dict(orient="records")
+    sample_rows = df.head(8).to_dicts()
     warnings: list[dict[str, Any]] = []
     edits: list[dict[str, Any]] = []
     exclude: list[str] = []
@@ -500,8 +631,8 @@ def _table_signals(
                 }
             )
             exclude.append(col)
-        series = df[col].astype(str)
-        if series.str.contains(r"^\d+,\d+$", regex=True, na=False).any():
+        series = df[col].cast(pl.String, strict=False)
+        if series.str.contains(r"^\d+,\d+$").fill_null(False).any():
             edits.append(
                 {
                     "id": f"decimal_comma_{col}",
@@ -511,7 +642,7 @@ def _table_signals(
                     "requires_confirm": True,
                 }
             )
-        if series.str.contains(r"^\s*\d+(?:[.,]\d+)?\s*[a-zA-Z%°]+", regex=True, na=False).any():
+        if series.str.contains(r"^\s*\d+(?:[.,]\d+)?\s*[a-zA-Z%°]+").fill_null(False).any():
             edits.append(
                 {
                     "id": f"strip_unit_{col}",
@@ -521,7 +652,7 @@ def _table_signals(
                     "requires_confirm": True,
                 }
             )
-        null_frac = float(df[col].isna().mean()) if len(df) else 0.0
+        null_frac = df[col].null_count() / df.height if df.height else 0.0
         if null_frac >= 0.5:
             warnings.append(
                 {
