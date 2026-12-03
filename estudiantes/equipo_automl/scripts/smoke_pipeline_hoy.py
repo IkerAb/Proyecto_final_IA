@@ -1,4 +1,4 @@
-"""Smoke E2E de la pipeline completa (intake → prepare → train → eval → busqueda)."""
+"""Smoke E2E de la pipeline (intake → prepare → train → eval → infer → busqueda)."""
 
 from __future__ import annotations
 
@@ -65,7 +65,13 @@ def main() -> int:
     eval_out = metrics.evaluate_test(eng, train_result.model, bundle)
     print(f"eval: accuracy={eval_out.get('accuracy')} f1={eval_out.get('f1_macro')}")
 
-    # 5) busqueda 2 trials
+    # 5) infer on a few test rows
+    proba = eng.predict(train_result.model, bundle.X_test[:5], "classification")
+    assert proba.shape == (5, bundle.n_outputs)
+    assert abs(float(proba.sum(axis=1).mean()) - 1.0) < 1e-4
+    print(f"infer: sample_preds={proba.argmax(axis=1).tolist()}")
+
+    # 6) busqueda 2 trials
     base = {
         "epochs": 2,
         "hidden_layers": (16,),
