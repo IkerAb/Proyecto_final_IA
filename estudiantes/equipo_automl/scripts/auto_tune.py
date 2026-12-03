@@ -42,6 +42,13 @@ FIXED_DURING_SEARCH = {
 }
 
 
+def _as_class_weights(mode: str | bool) -> bool:
+    """Mapea el eje de reporte none|balanced al flag TrainConfig.class_weights."""
+    if isinstance(mode, bool):
+        return mode
+    return str(mode).lower() == "balanced"
+
+
 def _slug(text: str) -> str:
     return "".join(c if c.isalnum() else "_" for c in text.lower()).strip("_") or "dataset"
 
@@ -95,24 +102,28 @@ def run_search(
 
     print(f"auto_tune {label}: {len(trials_spec)} trials · search_epochs={search_epochs}")
     for index, hp in enumerate(trials_spec, start=1):
+        mode = "none" if bundle.task == "regression" else str(hp.get("class_weight", "none"))
         config_kwargs = {
             **FIXED_DURING_SEARCH,
-            **hp,
+            "hidden_layers": hp["hidden_layers"],
+            "learning_rate": hp["learning_rate"],
+            "dropout": hp["dropout"],
+            "class_weights": _as_class_weights(mode),
             "epochs": search_epochs,
             "patience": max(4, search_epochs // 4),
             "seed": seed,
             "device": "cpu",
             "checkpoint_path": ckpt_dir / f"autotune_{slug}_t{index}.pt",
         }
-        # Regresión: class_weight no aplica; dejar none para no confundir el JSON.
-        if bundle.task == "regression":
-            config_kwargs["class_weight"] = "none"
         t0 = time.perf_counter()
         result = engine.train(bundle, engine.TrainConfig(**config_kwargs))
         row = {
             "trial": index,
             "hparams": {
-                **{k: (list(v) if isinstance(v, tuple) else v) for k, v in hp.items()},
+                "hidden_layers": list(hp["hidden_layers"]),
+                "learning_rate": hp["learning_rate"],
+                "dropout": hp["dropout"],
+                "class_weight": mode,
                 **{k: FIXED_DURING_SEARCH[k] for k in ("weight_decay", "batch_size")},
             },
             "best_epoch": result.best_epoch,
@@ -127,11 +138,11 @@ def run_search(
             f"hp={row['hparams']}"
         )
         if best is None or row["best_val_loss"] < best["best_val_loss"]:
-            best = {**row, "config_kwargs": config_kwargs}
+            best = {**row, "config_kwargs": config_kwargs, "class_weight_mode": mode}
 
     assert best is not None
     winner_hp = {k: best["config_kwargs"][k] for k in (
-        "hidden_layers", "learning_rate", "dropout", "class_weight",
+        "hidden_layers", "learning_rate", "dropout", "class_weights",
         "weight_decay", "batch_size", "optimizer", "min_delta",
     )}
     final_config = engine.TrainConfig(

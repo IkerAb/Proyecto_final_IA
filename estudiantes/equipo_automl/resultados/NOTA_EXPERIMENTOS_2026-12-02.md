@@ -2,7 +2,8 @@
 
 Incluye datasets custom, reportes A/B y matrices usados hoy, más scripts de sonda.
 
-**Importante:** en Origin el motor usa `TrainConfig.class_weight` (`none`/`balanced`).
-En este repo del equipo el contrato es `class_weights: bool` (y el PR de pesos usa `bundle.class_weights`).
-Los scripts `auto_tune.py` / `matriz_balance_tune.py` pueden requerir ajuste fino al API del equipo;
-los `.md`/`.json` documentan lo medido hoy. El módulo `intake/` sí está alineado a este `main`.
+**Contrato de pesos:** el motor del equipo usa `TrainConfig.class_weights: bool`.
+Los scripts `auto_tune.py` y `matriz_balance_tune.py` siguen reportando el eje
+`none` / `balanced` en JSON/MD, y lo mapean a `class_weights=False|True` al construir
+`TrainConfig`. Los `.md`/`.json` documentan lo medido el 2026-12-02.
+El módulo `intake/` está alineado a este árbol.

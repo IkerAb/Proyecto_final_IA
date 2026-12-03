@@ -13,3 +13,6 @@ ts	phase	decision	why	evidence	result
 2026-12-03T02:16:41Z	unit3	Gradio build_demo HTTP 200 on 127.0.0.1:7913	prove UI boots with busqueda tab present	/tmp/gradio-smoke.txt	GRADIO_UP
 2026-12-03T02:16:50Z	unit4	pushed Origin main caaf625 with full pipeline sync from PR8	cloud project must match team tip for today	origin main caaf625	pushed
 2026-12-03T02:16:50Z	unit4	pushed smoke+audit to GH PR8 tip e58f6a9	same lever on team delivery branch	https://github.com/IkerAb/Proyecto_final_IA/pull/8	pushed
+2026-12-03T02:17:16Z	verify	re-ran smoke_pipeline_hoy after push; SMOKE_OK	prove-it-works on real artifact at tip	/tmp/smoke-final.txt	VERIFIED
+2026-12-03T02:18:58Z	followup	gap agent flagged tune scripts still on class_weight string after PR8 sync	TypeError against TrainConfig.class_weights bool	bc-d9cb264f-fd5a-5fd9-89b2-6e4ce434b1ce /tmp/origin-gh-gap.md	acted
+2026-12-03T02:18:58Z	followup	migrated auto_tune+matriz to class_weights bool; restored CSV header guard + minority test	migrate callers then delete legacy; keep report none|balanced labels	94 pytest; /tmp/autotune-smoke.txt	tests green

@@ -197,6 +197,24 @@ def _as_path(source: Any) -> Path:
     raise TypeError(f"No sé leer una fuente de tipo {type(source).__name__}")
 
 
+def _looks_like_header_row(values: Sequence[Any]) -> bool:
+    """True si la fila parece nombres de columna (únicos y mayormente no numéricos)."""
+    cells = [str(v).strip() for v in values]
+    if len(cells) < 2 or any(cell == "" for cell in cells):
+        return False
+    if len(set(cells)) != len(cells):
+        return False
+    numericish = 0
+    for cell in cells:
+        try:
+            float(cell)
+            numericish += 1
+        except ValueError:
+            pass
+    # Encabezado típico: casi ningún valor parsea como número puro.
+    return numericish <= max(1, len(cells) // 4)
+
+
 def read_csv(source: Any) -> pd.DataFrame:
     """Lee un CSV detectando separador (``, ; tab |``), codificación y encabezado."""
     raw = _as_path(source).read_bytes()
@@ -219,6 +237,13 @@ def read_csv(source: Any) -> pd.DataFrame:
         has_header = csv.Sniffer().has_header(sample)
     except csv.Error:
         has_header = True
+
+    # UCI / tablas cortas: el Sniffer a veces niega el header aunque la fila 0 sea textual.
+    if not has_header:
+        first_line = next((ln for ln in text.splitlines() if ln.strip()), "")
+        probe = next(csv.reader([first_line], delimiter=sep))
+        if _looks_like_header_row(probe):
+            has_header = True
 
     df = pd.read_csv(
         io.StringIO(text),

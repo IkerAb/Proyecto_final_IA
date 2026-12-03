@@ -93,6 +93,13 @@ SEARCH_AXES = {
 }
 
 
+def _as_class_weights(mode: str | bool) -> bool:
+    """Mapea el eje de reporte none|balanced al flag TrainConfig.class_weights."""
+    if isinstance(mode, bool):
+        return mode
+    return str(mode).lower() == "balanced"
+
+
 def _majority(names: list[str]) -> tuple[str, float]:
     vals, counts = np.unique(np.asarray(names), return_counts=True)
     i = int(counts.argmax())
@@ -172,7 +179,7 @@ def run_fixed(bundle, spec: dict, class_weight: str, slug: str) -> dict:
             hidden_layers=(64, 32),
             dropout=0.1,
             patience=max(6, spec["fixed_epochs"] // 5),
-            class_weight=cw,
+            class_weights=_as_class_weights(cw),
             seed=42,
             device="cpu",
             checkpoint_path=ROOT / "checkpoints" / f"matriz_{slug}_fixed_{cw}.pt",
@@ -209,7 +216,7 @@ def run_autotune(bundle, spec: dict, class_weight: str, slug: str) -> dict:
             hidden_layers=hp["hidden_layers"],
             dropout=hp["dropout"],
             patience=max(3, spec["search_epochs"] // 3),
-            class_weight=cw,
+            class_weights=_as_class_weights(cw),
             seed=42,
             device="cpu",
             checkpoint_path=ROOT / "checkpoints" / f"matriz_{slug}_tune_{cw}_t{i}.pt",
@@ -237,7 +244,7 @@ def run_autotune(bundle, spec: dict, class_weight: str, slug: str) -> dict:
             hidden_layers=best_cfg["hidden_layers"],
             dropout=best_cfg["dropout"],
             patience=max(6, spec["final_epochs"] // 5),
-            class_weight=cw,
+            class_weights=_as_class_weights(cw),
             seed=42,
             device="cpu",
             checkpoint_path=ROOT / "checkpoints" / f"matriz_{slug}_tune_{cw}_winner.pt",

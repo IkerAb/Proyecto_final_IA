@@ -176,3 +176,78 @@ def test_image_cnn_trains_on_a_synthetic_batch():
         left = result.model(torch.from_numpy(images[:4]))
         right = reloaded(torch.from_numpy(images[:4]))
     assert torch.allclose(left.cpu(), right, atol=1e-5)
+
+
+def test_class_weights_raises_minority_recall_vs_none():
+    """CE con class_weights=True debe ayudar a la minoría en un tabular 90/10 sintético."""
+    rng = np.random.default_rng(7)
+    n_maj, n_min = 180, 20
+    x_maj = rng.normal(loc=0.0, scale=1.0, size=(n_maj, 4)).astype(np.float32)
+    x_min = rng.normal(loc=2.5, scale=1.0, size=(n_min, 4)).astype(np.float32)
+    X = np.vstack([x_maj, x_min])
+    y = np.array([0] * n_maj + [1] * n_min, dtype=np.int64)
+    order = rng.permutation(len(y))
+    X, y = X[order], y[order]
+
+    class _Preprocessor:
+        def state_dict(self):
+            return {"type": "tabular"}
+
+    class _Bundle:
+        kind = "tabular"
+        task = "classification"
+        class_names = ("maj", "min")
+        preprocessor = _Preprocessor()
+        n_outputs = 2
+        input_shape = (4,)
+        X_train = X[:140]
+        y_train = y[:140]
+        X_test = X[160:]
+        y_test = y[160:]
+
+        def arrays(self, split: str):
+            if split == "train":
+                return X[:140], y[:140]
+            if split == "val":
+                return X[140:160], y[140:160]
+            return X[160:], y[160:]
+
+        def dataloaders(self, batch_size, seed=None):
+            generator = torch.Generator().manual_seed(0 if seed is None else seed)
+            parts = {}
+            for name, sl in (("train", slice(0, 140)), ("val", slice(140, 160)), ("test", slice(160, None))):
+                ds = TensorDataset(torch.from_numpy(X[sl]), torch.from_numpy(y[sl]))
+                parts[name] = DataLoader(
+                    ds,
+                    batch_size=batch_size,
+                    shuffle=(name == "train"),
+                    generator=generator if name == "train" else None,
+                )
+            return parts
+
+    bundle = _Bundle()
+    common = dict(
+        learning_rate=5e-2,
+        batch_size=32,
+        epochs=40,
+        hidden_layers=(16,),
+        dropout=0.0,
+        patience=40,
+        seed=7,
+    )
+    none_result = _train(bundle, class_weights=False, **common)
+    bal_result = _train(bundle, class_weights=True, **common)
+
+    def minority_recall(result) -> float:
+        proba = engine.predict(result.model, bundle.X_test, "classification")
+        pred = proba.argmax(axis=1)
+        mask = bundle.y_test == 1
+        if not mask.any():
+            return 0.0
+        return float((pred[mask] == 1).mean())
+
+    assert minority_recall(bal_result) >= minority_recall(none_result) - 1e-9
+    assert minority_recall(bal_result) >= 0.3
+    _, blob = engine.load_checkpoint(bal_result.checkpoint_path)
+    assert blob["train_config"]["class_weights"] is True
+

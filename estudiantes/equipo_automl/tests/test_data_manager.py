@@ -62,6 +62,25 @@ def test_read_builtin_wine_uses_semicolons():
     assert df.shape == (1599, 12)
 
 
+def test_read_csv_recovers_header_when_sniffer_misses(tmp_path, monkeypatch):
+    """Tablas UCI cortas: si Sniffer niega el header, la heurística lo recupera."""
+    path = tmp_path / "uci_like.csv"
+    path.write_text(
+        "buying,maint,doors,persons,lug_boot,safety,class\n"
+        + "\n".join(f"vhigh,vhigh,{i % 5},{i % 4},small,low,unacc" for i in range(12))
+    )
+
+    def _deny_header(self, sample):  # noqa: ANN001
+        return False
+
+    monkeypatch.setattr(dm.csv.Sniffer, "has_header", _deny_header)
+    df = dm.read_csv(path)
+    assert list(df.columns) == [
+        "buying", "maint", "doors", "persons", "lug_boot", "safety", "class",
+    ]
+    assert len(df) == 12
+
+
 def test_infer_task():
     assert dm.infer_task(pd.Series(["a", "b"])) == "classification"
     assert dm.infer_task(pd.Series([3, 5, 6, 5, 7])) == "classification"
