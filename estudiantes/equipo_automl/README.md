@@ -15,6 +15,10 @@ Validation.
 | Core Engine & Backprop | `trainer_engine.py` | Integrante 2 | listo: MLP, CNN, early stopping y checkpoint |
 | UI, métricas, Docker y benchmarks | `app.py`, `metrics.py`, `presets.py`, `scripts/benchmark.py`, `Dockerfile` | Integrante 3 | ✅ listo + pruebas |
 | Búsqueda de hiperparámetros (AutoML) | `busqueda.py`, `scripts/busqueda_hparams.py` | — | ✅ listo + pruebas |
+| Intake (revisión LLM local) | `intake/` | compartido (no toca `prepare_*`) | ✅ CSV/ZIP y otros; Qwen/Ollama o mock |
+
+**Coordinación:** `intake/` se cablea solo desde `app.py`. No modifica `data_manager.prepare_*` ni la
+unificación de pesos de clase. Revisad `intake/context.json` como equipo.
 
 Para probar solo el motor, sin la interfaz:
 
@@ -55,9 +59,20 @@ Las pruebas también corren en GitHub Actions (`.github/workflows/pruebas.yml`) 
 ## Arquitectura
 
 ```
-CSV / ZIP ──► data_manager ──► DataBundle ──► trainer_engine ──► TrainResult ──► metrics ──► app (Gradio)
-             (Integrante 1)   X/y train,val,   (Integrante 2)    mejor modelo    (Test)     (Integrante 3)
-                              test + preproc.                    + checkpoint .pt
+upload ─► intake/ (revisa TODO: csv/zip/xlsx/…) ─► data_manager ─► trainer_engine ─► app
+          (Ollama qwen2.5:1.5b o mock)              (Integrante 1)   (Integrante 2)
+```
+
+### 0. Intake (`intake/`)
+
+Revisa **todos** los uploads (incluidos CSV/ZIP nativos). Traduce formatos no nativos; propone
+ediciones de un catálogo fijo y solo las aplica tras confirmación en la UI. LLM local vía Ollama
+(`qwen2.5:1.5b`); `INTAKE_LLM_PROVIDER=mock` en CI/Docker.
+
+```bash
+ollama pull qwen2.5:1.5b   # opcional
+export INTAKE_LLM_PROVIDER=ollama   # o mock
+python app.py
 ```
 
 ### 1. Data Manager (`data_manager.py`)

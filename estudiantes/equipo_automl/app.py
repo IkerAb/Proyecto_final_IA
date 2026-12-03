@@ -27,6 +27,8 @@ from PIL import Image
 import busqueda
 import data_manager as dm
 import metrics
+from intake import run_intake
+from intake.context_loader import get_context
 from presets import DEFAULT_HPARAMS, PRESETS, load_engine, parse_hidden_layers
 
 ROOT = Path(__file__).resolve().parent
@@ -45,6 +47,26 @@ IMPROVEMENT_LABELS = {
 _STOP_EVENTS: dict[str, threading.Event] = {}
 _ENGINE = None
 
+def _upload_file_types() -> list[str]:
+    ctx = get_context()
+    native = list(ctx.get("accepted_native") or [".csv", ".zip"])
+    extras = []
+    for name in ctx.get("translators") or []:
+        extras.extend(
+            {
+                "xlsx": [".xlsx"],
+                "tsv": [".tsv"],
+                "txt": [".txt", ".dat"],
+                "json": [".json"],
+                "jsonl": [".jsonl"],
+                "gzip_delimited": [".gz"],
+                "tar_images": [".tar", ".tgz", ".gz"],
+            }.get(name, [])
+        )
+    return sorted({*native, *extras})
+
+
+
 
 def engine():
     global _ENGINE
@@ -58,20 +80,18 @@ def engine():
 # ---------------------------------------------------------------------------
 
 
-def load_source(source_type: str, builtin_name: str, upload: Any):
-    """Lee la fuente elegida y muestra una vista previa; todavía no parte ni preprocesa nada."""
-    if source_type == SOURCE_BUILTIN:
-        spec = dm.BUILTIN_DATASETS[builtin_name]
-        path, name, kind = spec["path"], builtin_name, spec["kind"]
-        default_target, default_task = spec["target"], spec["task"]
-    else:
-        if upload is None:
-            raise gr.Error("Sube un CSV o un ZIP de imágenes (<clase>/<imagen>)")
-        path = Path(upload if isinstance(upload, str) else upload.name)
-        name = path.name
-        kind = "image" if path.suffix.lower() == ".zip" else "tabular"
-        default_target = default_task = None
-
+def _preview_from_path(
+    path: Path,
+    name: str,
+    *,
+    kind: str,
+    default_target=None,
+    default_task=None,
+    intake_note: str = "",
+    suggested_target=None,
+    suggested_task=None,
+    suggested_exclude=None,
+):
     if kind == "image":
         paths, labels = dm.list_image_folder(path)
         counts = pd.Series(labels).value_counts().sort_index()
@@ -82,6 +102,8 @@ def load_source(source_type: str, builtin_name: str, upload: Any):
         info = f"**{name}** · {len(paths)} imágenes · {len(counts)} clases: " + ", ".join(
             f"`{c}` ({n})" for c, n in counts.items()
         )
+        if intake_note:
+            info = f"{intake_note}\n\n{info}"
         return (
             raw,
             gr.update(value=None, visible=False),
@@ -90,22 +112,202 @@ def load_source(source_type: str, builtin_name: str, upload: Any):
             gr.update(value="classification", interactive=False),
             gr.update(choices=[], value=[], visible=False),
             info,
+            None,
+            gr.update(visible=False),
+            gr.update(choices=[], value=None, visible=False),
+            gr.update(choices=[], value=[], visible=False),
+            gr.update(visible=False),
         )
 
     df = dm.read_csv(path)
-    target = default_target if default_target in df.columns else df.columns[-1]
-    task = default_task or dm.infer_task(df[target])
+    target = suggested_target if suggested_target in df.columns else None
+    if target is None:
+        target = default_target if default_target in df.columns else df.columns[-1]
+    task = suggested_task or default_task or dm.infer_task(df[target])
+    exclude_default = [c for c in (suggested_exclude or []) if c in df.columns and c != target]
     raw = {"kind": "tabular", "path": str(path), "name": name}
     nulls = int(df.isna().sum().sum())
     info = f"**{name}** · {len(df)} filas × {df.shape[1]} columnas · {nulls} valores nulos"
+    if intake_note:
+        info = f"{intake_note}\n\n{info}"
     return (
         raw,
         gr.update(value=df.head(15), visible=True),
         gr.update(value=None, visible=False),
         gr.update(choices=list(df.columns), value=target, visible=True),
         gr.update(value=task, interactive=True),
-        gr.update(choices=[c for c in df.columns if c != target], value=[], visible=True),
+        gr.update(choices=[c for c in df.columns if c != target], value=exclude_default, visible=True),
         info,
+        None,
+        gr.update(visible=False),
+        gr.update(choices=[], value=None, visible=False),
+        gr.update(choices=[], value=[], visible=False),
+        gr.update(visible=False),
+    )
+
+
+def _empty_intake_panel():
+    return (
+        None,
+        gr.update(visible=False),
+        gr.update(choices=[], value=None, visible=False),
+        gr.update(choices=[], value=[], visible=False),
+        gr.update(visible=False),
+    )
+
+
+def load_source(source_type: str, builtin_name: str, upload: Any):
+    """Lee la fuente elegida y muestra una vista previa; todavía no parte ni preprocesa nada."""
+    if source_type == SOURCE_BUILTIN:
+        spec = dm.BUILTIN_DATASETS[builtin_name]
+        path, name, kind = Path(spec["path"]), builtin_name, spec["kind"]
+        return _preview_from_path(
+            path,
+            name,
+            kind=kind,
+            default_target=spec["target"],
+            default_task=spec["task"],
+        )
+
+    if upload is None:
+        raise gr.Error("Sube un archivo (CSV/ZIP u otro formato soportado por intake)")
+    path = Path(upload if isinstance(upload, str) else upload.name)
+    result = run_intake(path)
+    if result.status == "rejected":
+        raise gr.Error(result.reason or "No pude interpretar el archivo")
+    if result.status == "needs_answer":
+        sheet_q = next((q for q in result.questions if q.id == "sheet"), None)
+        edit_choices = [f"{e.id} — {e.op}: {e.preview or e.args}" for e in result.proposed_edits if e.requires_confirm]
+        other_qs = [q for q in result.questions if q.id not in {"sheet", "confirm_edits"}]
+        md = "### Intake: hace falta tu validación\n"
+        for q in result.questions:
+            md += f"- **{q.id}**: {q.prompt}\n"
+        if result.warnings:
+            md += "\nAvisos:\n" + "\n".join(f"- {w.get('detail')}" for w in result.warnings)
+        for q in other_qs:
+            if q.choices:
+                edit_choices = edit_choices  # keep edits
+        return (
+            None,
+            gr.update(value=None, visible=False),
+            gr.update(value=None, visible=False),
+            gr.update(choices=[], value=None, visible=False),
+            gr.update(value="classification", interactive=True),
+            gr.update(choices=[], value=[], visible=False),
+            md,
+            result.to_dict(),
+            gr.update(value=md, visible=True),
+            gr.update(
+                choices=(sheet_q.choices if sheet_q else []),
+                value=(sheet_q.choices[0] if sheet_q and sheet_q.choices else None),
+                visible=bool(sheet_q),
+                label="Hoja (sheet)" if sheet_q else "Hoja",
+            ),
+            gr.update(choices=edit_choices, value=[], visible=bool(edit_choices), label="Ediciones a aplicar"),
+            gr.update(visible=True),
+        )
+
+    resolved = result.resolved_path()
+    if resolved is None:
+        raise gr.Error("Intake no produjo un archivo usable")
+    kind = result.output_kind or ("image" if resolved.suffix.lower() == ".zip" else "tabular")
+    note = ""
+    if result.status == "translated":
+        note = f"_Intake tradujo `{result.source_name}` → `{resolved.name}`"
+        if result.edit_log:
+            applied = [e for e in result.edit_log if e.get("applied")]
+            note += f" ({len(applied)} ediciones aplicadas)_"
+        else:
+            note += "_"
+        if result.llm.get("fallback"):
+            note += " · LLM: mock/fallback (Ollama no disponible)"
+    return _preview_from_path(
+        resolved,
+        result.source_name or resolved.name,
+        kind=kind,
+        intake_note=note,
+        suggested_target=result.suggested_target,
+        suggested_task=result.suggested_task,
+        suggested_exclude=result.suggested_exclude,
+    )
+
+
+def continue_intake(intake_pending: dict | None, sheet_value: str | None, approved_edits: list[str] | None):
+    """Aplica respuestas del usuario y vuelve a correr intake."""
+    if not intake_pending:
+        raise gr.Error("No hay una validación de intake pendiente")
+    source = intake_pending.get("source_path")
+    if not source:
+        raise gr.Error("Falta la ruta de origen en el estado de intake")
+    answers: dict[str, str] = dict(intake_pending.get("answers") or {})
+    if sheet_value:
+        answers["sheet"] = sheet_value
+    # Otras preguntas de choices únicas en el pending
+    for q in intake_pending.get("questions") or []:
+        if q["id"] in {"sheet", "confirm_edits"}:
+            continue
+        if q["id"] not in answers and q.get("choices"):
+            # Si solo hay una opción razonable ya contestada vía sheet/edits, skip
+            pass
+    ids = []
+    for label in approved_edits or []:
+        ids.append(str(label).split(" — ", 1)[0].strip())
+    if ids:
+        answers["confirm_edits"] = ",".join(ids)
+    else:
+        answers["confirm_edits"] = "ninguna"
+
+    # image_label_source / nested_json: si estaban en questions y hay un solo choice, no forzar
+    for q in intake_pending.get("questions") or []:
+        if q["id"] in answers or q["id"] in {"sheet", "confirm_edits"}:
+            continue
+        if q["id"] == "image_label_source":
+            answers["image_label_source"] = "parent_folder"
+        if q["id"] == "nested_json":
+            answers["nested_json"] = "flatten_once"
+
+    result = run_intake(source, answers=answers)
+    if result.status == "rejected":
+        raise gr.Error(result.reason or "Intake rechazó el archivo")
+    if result.status == "needs_answer":
+        # Todavía faltan preguntas
+        sheet_q = next((q for q in result.questions if q.id == "sheet"), None)
+        edit_choices = [f"{e.id} — {e.op}: {e.preview or e.args}" for e in result.proposed_edits if e.requires_confirm]
+        md = "### Intake: aún faltan respuestas\n"
+        for q in result.questions:
+            md += f"- **{q.id}**: {q.prompt}\n"
+        return (
+            None,
+            gr.update(visible=False),
+            gr.update(visible=False),
+            gr.update(visible=False),
+            gr.skip(),
+            gr.update(visible=False),
+            md,
+            result.to_dict(),
+            gr.update(value=md, visible=True),
+            gr.update(
+                choices=(sheet_q.choices if sheet_q else []),
+                value=(sheet_q.choices[0] if sheet_q and sheet_q.choices else None),
+                visible=bool(sheet_q),
+            ),
+            gr.update(choices=edit_choices, value=[], visible=bool(edit_choices)),
+            gr.update(visible=True),
+        )
+
+    resolved = result.resolved_path()
+    if resolved is None:
+        raise gr.Error("Intake no produjo un archivo usable")
+    kind = result.output_kind or ("image" if resolved.suffix.lower() == ".zip" else "tabular")
+    note = f"_Intake listo: `{result.source_name}` → `{resolved.name}`_"
+    return _preview_from_path(
+        resolved,
+        result.source_name or resolved.name,
+        kind=kind,
+        intake_note=note,
+        suggested_target=result.suggested_target,
+        suggested_task=result.suggested_task,
+        suggested_exclude=result.suggested_exclude,
     )
 
 
@@ -562,10 +764,10 @@ def export_results(bundle, result, hp, eval_res, runs):
 
 INTRO = """
 # AutoML Harness
-Sube un dataset tabular (CSV) o de imágenes (ZIP con `<clase>/<imagen>`), elige qué predecir y
-ajusta los hiperparámetros (o deja que la pestaña **AutoML** los busque): la herramienta preprocesa
-**sin data leakage**, entrena una red neuronal en PyTorch con retropropagación y **Early Stopping**,
-y evalúa sobre un **Test Set aislado**.
+Sube CSV/ZIP u otros formatos (xlsx, tsv, json…). El **intake** revisa **todos** los archivos
+(heurística + Qwen local vía Ollama, o mock) y solo aplica ediciones si las confirmas.
+Luego ajusta hiperparámetros o usa **AutoML**: preprocesado sin data leakage, PyTorch con
+Early Stopping, y Test aislado. Contexto editable en `intake/context.json`.
 """
 HP_FIELDS = ("lr", "batch", "epochs", "optim", "wd", "hidden", "dropout", "patience",
              "batch_norm", "scheduler", "grad_clip", "class_weights", "augment")
@@ -579,6 +781,7 @@ def build_demo() -> gr.Blocks:
         hp_state = gr.State(None)
         eval_state = gr.State(None)
         runs_state = gr.State([])
+        intake_state = gr.State(None)
 
         gr.Markdown(INTRO)
 
@@ -587,8 +790,13 @@ def build_demo() -> gr.Blocks:
                 with gr.Column(scale=1):
                     source = gr.Radio([SOURCE_BUILTIN, SOURCE_UPLOAD], value=SOURCE_BUILTIN, label="Origen")
                     builtin = gr.Dropdown(list(dm.BUILTIN_DATASETS), value="Iris", label="Dataset incluido")
-                    upload = gr.File(label="CSV o ZIP de imágenes", file_types=[".csv", ".zip"], visible=False)
+                    upload = gr.File(label="CSV, ZIP u otros (xlsx/tsv/json…)", file_types=_upload_file_types(), visible=False)
                     load_btn = gr.Button("Cargar", variant="secondary")
+                    with gr.Group(visible=False) as intake_panel:
+                        intake_md = gr.Markdown(visible=False)
+                        intake_sheet = gr.Dropdown(label="Hoja (sheet)", choices=[], visible=False)
+                        intake_edits = gr.CheckboxGroup(label="Ediciones a aplicar", choices=[], visible=False)
+                        intake_continue = gr.Button("Continuar intake", variant="primary")
                     target = gr.Dropdown(label="Variable a predecir", choices=[], visible=False)
                     task = gr.Radio(TASK_CHOICES, value="classification", label="Tarea")
                     exclude = gr.Dropdown(label="Columnas a excluir (IDs, fugas…)", multiselect=True, visible=False)
@@ -708,13 +916,21 @@ def build_demo() -> gr.Blocks:
             lambda s: (gr.update(visible=s == SOURCE_BUILTIN), gr.update(visible=s == SOURCE_UPLOAD)),
             source, [builtin, upload],
         )
-        load_outputs = [raw_state, preview, gallery, target, task, exclude, data_info]
+        load_outputs = [
+            raw_state, preview, gallery, target, task, exclude, data_info,
+            intake_state, intake_md, intake_sheet, intake_edits, intake_panel,
+        ]
         improvements = [bn_box, sched_box, clip_num, cw_box, aug_box]
         hp_outputs = [lr, batch, epochs, optim, wd, hidden, dropout, patience, *improvements]
         for trigger in (load_btn.click, builtin.change):
             trigger(load_source, [source, builtin, upload], load_outputs).then(
                 apply_preset, [source, builtin], hp_outputs
             )
+        intake_continue.click(
+            continue_intake,
+            [intake_state, intake_sheet, intake_edits],
+            load_outputs,
+        )
         target.input(suggest_task, [raw_state, target], [task, exclude])
         prep_btn.click(
             prepare_data,
