@@ -1,0 +1,10 @@
+ts	phase	decision	why	evidence	result
+2026-12-03T02:12:54Z	start	poteto figure-it-out: restore full GH app pipeline as of today	user asked review all GH and bring complete pipeline to today	bc-9937e0b5-2a5a-4e53-a803-d83c7247fa94	open
+2026-12-03T02:12:54Z	frame	done predicate: GH inventory + E2E intake-prepare-train-eval-busqueda verified on real Gradio or pytest smoke	falsifiable and matches what we tested today	PR8 pytest+docker SUCCESS	framed
+2026-12-03T02:12:54Z	frame	use Grok not Opus for poteto-agents	Opus weekly quota exhausted	Task error Claude Opus 5.5 not included	fallback
+2026-12-03T02:12:54Z	frame	open PRs are #8 intake MERGEABLE green CI and #7 pesos CONFLICTING	need restore order that does not merge conflicting #7 blindly	gh pr list	open
+2026-12-03T02:13:15Z	design	treat GH cursor/intake-llm-fa94 as source of truth for complete pipeline	main has PRs1-6; PR8 adds intake+experiments; Origin lacks busqueda and diverges TrainConfig	comm/diff Origin vs GH	chosen
+2026-12-03T02:13:15Z	design	workflow: inventory → sync Origin equipo_automl from PR8 → pytest → Gradio smoke → push Origin + note GH PR8	smallest path to one runnable complete pipeline	laziness	designed
+2026-12-03T02:13:15Z	design	leave PR7 unmerged	CONFLICTING and overlaps class_weights already on main	gh pr list #7	deferred
+2026-12-03T02:13:20Z	unit1	synced Origin equipo_automl from GH cursor/intake-llm-fa94	restore complete pipeline including busqueda and team TrainConfig	rsync from /tmp/Proyecto_final_IA	synced
+2026-12-03T02:13:26Z	unit1	synced Origin equipo_automl from GH PR8 via cp	rsync missing; copied busqueda+app+trainer+intake+tests+scripts	busqueda.py present; class_weights bool	synced
