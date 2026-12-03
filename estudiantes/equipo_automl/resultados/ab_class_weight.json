@@ -1,0 +1,268 @@
+{
+  "seed": 42,
+  "runs": [
+    {
+      "name": "adult",
+      "class_weight": "none",
+      "majority_label": "<=50K",
+      "majority_rate": 0.7590657652120467,
+      "best_epoch": 16,
+      "best_val_loss": 0.31023252464615647,
+      "test_accuracy": 0.8555623847572219,
+      "test_f1_macro": 0.7950632291939692,
+      "test_recall_macro": 0.7847083367760059,
+      "gap_pp": 9.64966195451752,
+      "per_class": [
+        {
+          "clase": "<=50K",
+          "precision": 0.8918,
+          "recall": 0.9215,
+          "f1": 0.9064,
+          "soporte": 2470
+        },
+        {
+          "clase": ">50K",
+          "precision": 0.7236,
+          "recall": 0.648,
+          "f1": 0.6837,
+          "soporte": 784
+        }
+      ],
+      "seconds": 4.9
+    },
+    {
+      "name": "adult",
+      "class_weight": "balanced",
+      "majority_label": "<=50K",
+      "majority_rate": 0.7590657652120467,
+      "best_epoch": 2,
+      "best_val_loss": 0.37285377500096784,
+      "test_accuracy": 0.8082360172095882,
+      "test_f1_macro": 0.7693566964498695,
+      "test_recall_macro": 0.8140445550689912,
+      "gap_pp": 4.917025199754144,
+      "per_class": [
+        {
+          "clase": "<=50K",
+          "precision": 0.9354,
+          "recall": 0.8028,
+          "f1": 0.8641,
+          "soporte": 2470
+        },
+        {
+          "clase": ">50K",
+          "precision": 0.5705,
+          "recall": 0.8253,
+          "f1": 0.6747,
+          "soporte": 784
+        }
+      ],
+      "seconds": 1.56
+    },
+    {
+      "name": "car",
+      "class_weight": "none",
+      "majority_label": "unacc",
+      "majority_rate": 0.7034883720930233,
+      "best_epoch": 58,
+      "best_val_loss": 0.10175084416893707,
+      "test_accuracy": 0.9883720930232558,
+      "test_f1_macro": 0.9733216299606341,
+      "test_recall_macro": 0.9622195985832349,
+      "gap_pp": 28.48837209302325,
+      "per_class": [
+        {
+          "clase": "acc",
+          "precision": 0.95,
+          "recall": 1.0,
+          "f1": 0.9744,
+          "soporte": 38
+        },
+        {
+          "clase": "good",
+          "precision": 1.0,
+          "recall": 0.8571,
+          "f1": 0.9231,
+          "soporte": 7
+        },
+        {
+          "clase": "unacc",
+          "precision": 1.0,
+          "recall": 0.9917,
+          "f1": 0.9959,
+          "soporte": 121
+        },
+        {
+          "clase": "vgood",
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "soporte": 6
+        }
+      ],
+      "seconds": 0.97
+    },
+    {
+      "name": "car",
+      "class_weight": "balanced",
+      "majority_label": "unacc",
+      "majority_rate": 0.7034883720930233,
+      "best_epoch": 54,
+      "best_val_loss": 0.07093195180440771,
+      "test_accuracy": 0.9709302325581395,
+      "test_f1_macro": 0.9655590717299578,
+      "test_recall_macro": 0.9896694214876033,
+      "gap_pp": 26.74418604651162,
+      "per_class": [
+        {
+          "clase": "acc",
+          "precision": 0.9048,
+          "recall": 1.0,
+          "f1": 0.95,
+          "soporte": 38
+        },
+        {
+          "clase": "good",
+          "precision": 0.875,
+          "recall": 1.0,
+          "f1": 0.9333,
+          "soporte": 7
+        },
+        {
+          "clase": "unacc",
+          "precision": 1.0,
+          "recall": 0.9587,
+          "f1": 0.9789,
+          "soporte": 121
+        },
+        {
+          "clase": "vgood",
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "soporte": 6
+        }
+      ],
+      "seconds": 0.96
+    },
+    {
+      "name": "dropout",
+      "class_weight": "none",
+      "majority_label": "Graduate",
+      "majority_rate": 0.5,
+      "best_epoch": 26,
+      "best_val_loss": 0.5266330191028845,
+      "test_accuracy": 0.7828054298642534,
+      "test_f1_macro": 0.7033069619416477,
+      "test_recall_macro": 0.6953133928530613,
+      "gap_pp": 28.28054298642534,
+      "per_class": [
+        {
+          "clase": "Dropout",
+          "precision": 0.837,
+          "recall": 0.7958,
+          "f1": 0.8159,
+          "soporte": 142
+        },
+        {
+          "clase": "Enrolled",
+          "precision": 0.5179,
+          "recall": 0.3671,
+          "f1": 0.4296,
+          "soporte": 79
+        },
+        {
+          "clase": "Graduate",
+          "precision": 0.8127,
+          "recall": 0.9231,
+          "f1": 0.8644,
+          "soporte": 221
+        }
+      ],
+      "seconds": 1.37
+    },
+    {
+      "name": "dropout",
+      "class_weight": "balanced",
+      "majority_label": "Graduate",
+      "majority_rate": 0.5,
+      "best_epoch": 19,
+      "best_val_loss": 0.6330700588011042,
+      "test_accuracy": 0.748868778280543,
+      "test_f1_macro": 0.7094982628006576,
+      "test_recall_macro": 0.7191653846557206,
+      "gap_pp": 24.8868778280543,
+      "per_class": [
+        {
+          "clase": "Dropout",
+          "precision": 0.856,
+          "recall": 0.7535,
+          "f1": 0.8015,
+          "soporte": 142
+        },
+        {
+          "clase": "Enrolled",
+          "precision": 0.4174,
+          "recall": 0.6076,
+          "f1": 0.4948,
+          "soporte": 79
+        },
+        {
+          "clase": "Graduate",
+          "precision": 0.8713,
+          "recall": 0.7964,
+          "f1": 0.8322,
+          "soporte": 221
+        }
+      ],
+      "seconds": 1.08
+    }
+  ],
+  "deltas_balanced_minus_none": [
+    {
+      "name": "adult",
+      "acc_delta": -0.04732636754763375,
+      "f1_macro_delta": -0.02570653274409973,
+      "recall_macro_delta": 0.029336218292985272,
+      "gap_pp_delta": -4.732636754763376,
+      "minority_recall_none": 0.648,
+      "minority_recall_balanced": 0.8253,
+      "minority_recall_delta": 0.1773,
+      "per_class_recall_delta": {
+        "<=50K": -0.11870000000000003,
+        ">50K": 0.1773
+      }
+    },
+    {
+      "name": "car",
+      "acc_delta": -0.01744186046511631,
+      "f1_macro_delta": -0.007762558230676286,
+      "recall_macro_delta": 0.02744982290436837,
+      "gap_pp_delta": -1.7441860465116328,
+      "minority_recall_none": 0.9523666666666667,
+      "minority_recall_balanced": 1.0,
+      "minority_recall_delta": 0.047633333333333305,
+      "per_class_recall_delta": {
+        "acc": 0.0,
+        "good": 0.14290000000000003,
+        "unacc": -0.03300000000000003,
+        "vgood": 0.0
+      }
+    },
+    {
+      "name": "dropout",
+      "acc_delta": -0.0339366515837104,
+      "f1_macro_delta": 0.006191300859009985,
+      "recall_macro_delta": 0.02385199180265929,
+      "gap_pp_delta": -3.3936651583710393,
+      "minority_recall_none": 0.58145,
+      "minority_recall_balanced": 0.68055,
+      "minority_recall_delta": 0.09909999999999997,
+      "per_class_recall_delta": {
+        "Dropout": -0.042300000000000004,
+        "Enrolled": 0.24050000000000005,
+        "Graduate": -0.12670000000000003
+      }
+    }
+  ]
+}

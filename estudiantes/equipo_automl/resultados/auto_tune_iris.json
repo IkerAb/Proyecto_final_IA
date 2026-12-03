@@ -1,0 +1,107 @@
+{
+  "dataset": "Iris",
+  "task": "classification",
+  "seed": 42,
+  "score": "best_val_loss",
+  "search_epochs": 8,
+  "final_epochs": 15,
+  "n_trials": 4,
+  "trials": [
+    {
+      "trial": 1,
+      "hparams": {
+        "hidden_layers": [
+          16
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.0,
+        "class_weight": "none",
+        "weight_decay": 0.0001,
+        "batch_size": 32
+      },
+      "best_epoch": 8,
+      "best_val_loss": 0.9206022620201111,
+      "epochs_ran": 8,
+      "stopped_early": false,
+      "seconds": 1.24
+    },
+    {
+      "trial": 2,
+      "hparams": {
+        "hidden_layers": [
+          16
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.0,
+        "class_weight": "balanced",
+        "weight_decay": 0.0001,
+        "batch_size": 32
+      },
+      "best_epoch": 8,
+      "best_val_loss": 0.9168891906738281,
+      "epochs_ran": 8,
+      "stopped_early": false,
+      "seconds": 0.52
+    },
+    {
+      "trial": 3,
+      "hparams": {
+        "hidden_layers": [
+          16
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.1,
+        "class_weight": "none",
+        "weight_decay": 0.0001,
+        "batch_size": 32
+      },
+      "best_epoch": 8,
+      "best_val_loss": 0.922606348991394,
+      "epochs_ran": 8,
+      "stopped_early": false,
+      "seconds": 0.71
+    },
+    {
+      "trial": 4,
+      "hparams": {
+        "hidden_layers": [
+          16
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.1,
+        "class_weight": "balanced",
+        "weight_decay": 0.0001,
+        "batch_size": 32
+      },
+      "best_epoch": 8,
+      "best_val_loss": 0.9188902974128723,
+      "epochs_ran": 8,
+      "stopped_early": false,
+      "seconds": 0.68
+    }
+  ],
+  "winner": {
+    "trial": 2,
+    "hparams": {
+      "hidden_layers": [
+        16
+      ],
+      "learning_rate": 0.001,
+      "dropout": 0.0,
+      "class_weight": "balanced",
+      "weight_decay": 0.0001,
+      "batch_size": 32
+    },
+    "search_best_val_loss": 0.9168891906738281,
+    "retrain_best_epoch": 15,
+    "retrain_best_val_loss": 0.7849502563476562,
+    "retrain_seconds": 1.33,
+    "test": {
+      "accuracy": 0.8666666666666667,
+      "f1_macro": 0.856060606060606,
+      "recall_macro": 0.8666666666666667,
+      "n_test": 15.0
+    },
+    "checkpoint": "/agent/repos/tmp-dad2301eaa4885aa/estudiantes/equipo_automl/checkpoints/autotune_iris_winner.pt"
+  }
+}
