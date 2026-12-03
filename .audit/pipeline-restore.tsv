@@ -8,3 +8,8 @@ ts	phase	decision	why	evidence	result
 2026-12-03T02:13:15Z	design	leave PR7 unmerged	CONFLICTING and overlaps class_weights already on main	gh pr list #7	deferred
 2026-12-03T02:13:20Z	unit1	synced Origin equipo_automl from GH cursor/intake-llm-fa94	restore complete pipeline including busqueda and team TrainConfig	rsync from /tmp/Proyecto_final_IA	synced
 2026-12-03T02:13:26Z	unit1	synced Origin equipo_automl from GH PR8 via cp	rsync missing; copied busqueda+app+trainer+intake+tests+scripts	busqueda.py present; class_weights bool	synced
+2026-12-03T02:16:41Z	unit2	pytest 92 passed on synced Origin tree	prove team suite green after sync from PR8	/tmp/pytest-origin-sync.txt	tests green
+2026-12-03T02:16:41Z	unit3	smoke_pipeline_hoy SMOKE_OK intake-prepare-train-eval-busqueda	prove full pipeline on real Iris artifact	/tmp/smoke-pipeline-hoy.txt	SMOKE_OK
+2026-12-03T02:16:41Z	unit3	Gradio build_demo HTTP 200 on 127.0.0.1:7913	prove UI boots with busqueda tab present	/tmp/gradio-smoke.txt	GRADIO_UP
+2026-12-03T02:16:50Z	unit4	pushed Origin main caaf625 with full pipeline sync from PR8	cloud project must match team tip for today	origin main caaf625	pushed
+2026-12-03T02:16:50Z	unit4	pushed smoke+audit to GH PR8 tip e58f6a9	same lever on team delivery branch	https://github.com/IkerAb/Proyecto_final_IA/pull/8	pushed
