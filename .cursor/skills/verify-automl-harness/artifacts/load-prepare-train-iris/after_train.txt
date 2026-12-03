@@ -1,0 +1,49 @@
+AutoML Harness
+
+Sube un dataset tabular (CSV) o de imágenes (ZIP con <clase>/<imagen>), elige qué predecir y ajusta los hiperparámetros: la herramienta preprocesa sin data leakage, entrena una red neuronal en PyTorch con retropropagación y Early Stopping, y evalúa sobre un Test Set aislado.
+
+1 · Datos
+2 · Entrenamiento
+3 · Evaluación en Test
+4 · Inferencia
+Benchmarks
+1 · Datos
+2 · Entrenamiento
+3 · Evaluación en Test
+4 · Inferencia
+Benchmarks
+Learning rate
+Batch size
+Épocas máximas
+↺
+1
+300
+Optimizador
+adam
+sgd
+Capas ocultas (neuronas por capa)
+Dropout
+↺
+0
+0.7
+Weight decay (L2)
+Paciencia de Early Stopping
+↺
+1
+50
+Semilla de entrenamiento
+Entrenar
+Detener
+Textbox
+
+Época 8/8 · train loss 0.2219 · val loss 0.2076 · accuracy val 0.9333
+
+Mejor época hasta ahora: 8 (val loss 0.2076)
+
+✅ Terminado (se completaron las épocas). Se restauraron los pesos de la época 8.
+
+Use via API
+·
+Built with Gradio
+·
+Settings

@@ -1,0 +1,143 @@
+{
+  "dataset": "UCI Student Performance",
+  "nested_zip": {
+    "upload_zip_structure": "outer zip contains student.zip + .student.zip_old; CSVs live inside student.zip",
+    "prepare_dataset_on_outer_zip": "would call prepare_images \u2192 fail (no class folders)",
+    "usable_path": "datasets/student_performance/student-mat.csv | student-por.csv with target=G3",
+    "infer_task_G3": "classification (18 unique ints \u2264 20); force regression for grade 0-20"
+  },
+  "runs": [
+    {
+      "label": "mat_reg_with_grades",
+      "csv": "student-mat.csv",
+      "task": "regression",
+      "n_features": 58,
+      "input_shape": [
+        58
+      ],
+      "n_outputs": 1,
+      "sizes": {
+        "train": 316,
+        "val": 40,
+        "test": 39
+      },
+      "exclude": [],
+      "best_epoch": 25,
+      "best_val_loss": 0.17258558720350264,
+      "stopped_early": true,
+      "epochs_ran": 33,
+      "test": {
+        "mae": 1.1783639770813639,
+        "rmse": 1.821091122716378,
+        "r2": 0.871811862144092,
+        "n_test": 39,
+        "headline": [
+          "rmse",
+          1.821091122716378
+        ]
+      },
+      "seconds": 0.89
+    },
+    {
+      "label": "mat_reg_no_partial",
+      "csv": "student-mat.csv",
+      "task": "regression",
+      "n_features": 56,
+      "input_shape": [
+        56
+      ],
+      "n_outputs": 1,
+      "sizes": {
+        "train": 316,
+        "val": 40,
+        "test": 39
+      },
+      "exclude": [
+        "G1",
+        "G2"
+      ],
+      "best_epoch": 6,
+      "best_val_loss": 0.6906527042388916,
+      "stopped_early": true,
+      "epochs_ran": 14,
+      "test": {
+        "mae": 4.044205698634814,
+        "rmse": 4.923415742601305,
+        "r2": 0.0630476516262648,
+        "n_test": 39,
+        "headline": [
+          "rmse",
+          4.923415742601305
+        ]
+      },
+      "seconds": 0.12
+    },
+    {
+      "label": "por_reg_no_partial",
+      "csv": "student-por.csv",
+      "task": "regression",
+      "n_features": 56,
+      "input_shape": [
+        56
+      ],
+      "n_outputs": 1,
+      "sizes": {
+        "train": 519,
+        "val": 65,
+        "test": 65
+      },
+      "exclude": [
+        "G1",
+        "G2"
+      ],
+      "best_epoch": 28,
+      "best_val_loss": 0.7614483420665448,
+      "stopped_early": true,
+      "epochs_ran": 36,
+      "test": {
+        "mae": 2.5308900857894403,
+        "rmse": 3.723574491040808,
+        "r2": -0.03644116465288261,
+        "n_test": 65,
+        "headline": [
+          "rmse",
+          3.723574491040808
+        ]
+      },
+      "seconds": 0.39
+    },
+    {
+      "label": "mat_clf_no_partial",
+      "csv": "student-mat.csv",
+      "task": "classification",
+      "n_features": 56,
+      "input_shape": [
+        56
+      ],
+      "n_outputs": 18,
+      "sizes": {
+        "train": 316,
+        "val": 42,
+        "test": 37
+      },
+      "exclude": [
+        "G1",
+        "G2"
+      ],
+      "best_epoch": 18,
+      "best_val_loss": 2.562212410427275,
+      "stopped_early": true,
+      "epochs_ran": 26,
+      "test": {
+        "accuracy": 0.21621621621621623,
+        "f1_macro": 0.08778177937841804,
+        "n_test": 37,
+        "headline": [
+          "accuracy",
+          0.21621621621621623
+        ]
+      },
+      "seconds": 0.22
+    }
+  ]
+}

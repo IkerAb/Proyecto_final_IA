@@ -1,0 +1,24 @@
+ts	phase	decision	why	evidence	result
+2026-12-03T02:12:54Z	start	poteto figure-it-out: restore full GH app pipeline as of today	user asked review all GH and bring complete pipeline to today	bc-9937e0b5-2a5a-4e53-a803-d83c7247fa94	open
+2026-12-03T02:12:54Z	frame	done predicate: GH inventory + E2E intake-prepare-train-eval-busqueda verified on real Gradio or pytest smoke	falsifiable and matches what we tested today	PR8 pytest+docker SUCCESS	framed
+2026-12-03T02:12:54Z	frame	use Grok not Opus for poteto-agents	Opus weekly quota exhausted	Task error Claude Opus 5.5 not included	fallback
+2026-12-03T02:12:54Z	frame	open PRs are #8 intake MERGEABLE green CI and #7 pesos CONFLICTING	need restore order that does not merge conflicting #7 blindly	gh pr list	open
+2026-12-03T02:13:15Z	design	treat GH cursor/intake-llm-fa94 as source of truth for complete pipeline	main has PRs1-6; PR8 adds intake+experiments; Origin lacks busqueda and diverges TrainConfig	comm/diff Origin vs GH	chosen
+2026-12-03T02:13:15Z	design	workflow: inventory → sync Origin equipo_automl from PR8 → pytest → Gradio smoke → push Origin + note GH PR8	smallest path to one runnable complete pipeline	laziness	designed
+2026-12-03T02:13:15Z	design	leave PR7 unmerged	CONFLICTING and overlaps class_weights already on main	gh pr list #7	deferred
+2026-12-03T02:13:20Z	unit1	synced Origin equipo_automl from GH cursor/intake-llm-fa94	restore complete pipeline including busqueda and team TrainConfig	rsync from /tmp/Proyecto_final_IA	synced
+2026-12-03T02:13:26Z	unit1	synced Origin equipo_automl from GH PR8 via cp	rsync missing; copied busqueda+app+trainer+intake+tests+scripts	busqueda.py present; class_weights bool	synced
+2026-12-03T02:16:41Z	unit2	pytest 92 passed on synced Origin tree	prove team suite green after sync from PR8	/tmp/pytest-origin-sync.txt	tests green
+2026-12-03T02:16:41Z	unit3	smoke_pipeline_hoy SMOKE_OK intake-prepare-train-eval-busqueda	prove full pipeline on real Iris artifact	/tmp/smoke-pipeline-hoy.txt	SMOKE_OK
+2026-12-03T02:16:41Z	unit3	Gradio build_demo HTTP 200 on 127.0.0.1:7913	prove UI boots with busqueda tab present	/tmp/gradio-smoke.txt	GRADIO_UP
+2026-12-03T02:16:50Z	unit4	pushed Origin main caaf625 with full pipeline sync from PR8	cloud project must match team tip for today	origin main caaf625	pushed
+2026-12-03T02:16:50Z	unit4	pushed smoke+audit to GH PR8 tip e58f6a9	same lever on team delivery branch	https://github.com/IkerAb/Proyecto_final_IA/pull/8	pushed
+2026-12-03T02:17:16Z	verify	re-ran smoke_pipeline_hoy after push; SMOKE_OK	prove-it-works on real artifact at tip	/tmp/smoke-final.txt	VERIFIED
+2026-12-03T02:18:58Z	followup	gap agent flagged tune scripts still on class_weight string after PR8 sync	TypeError against TrainConfig.class_weights bool	bc-d9cb264f-fd5a-5fd9-89b2-6e4ce434b1ce /tmp/origin-gh-gap.md	acted
+2026-12-03T02:18:58Z	followup	migrated auto_tune+matriz to class_weights bool; restored CSV header guard + minority test	migrate callers then delete legacy; keep report none|balanced labels	94 pytest; /tmp/autotune-smoke.txt	tests green
+2026-12-03T02:19:58Z	followup	cherry-picked PR7 unique commit 4e21a05 onto PR8 tip	inventory restore order; GitHub PR7 still CONFLICTING but local clean	bc-4a8d1e75-40c5-54f7-a349-e4dece52ab9d 4e21a05	landed
+2026-12-03T02:19:58Z	followup	adapted minority test for bundle.class_weights; 94 pytest + SMOKE_OK	trainer no longer has _class_weights	/tmp/pytest-after-4e21a05.txt	tests green
+2026-12-03T02:20:19Z	timer	PR8 CI on tip 289fdda still pending; prior tip f9d66e2 was green	timer pipeline-restore-followup; do not claim GH CI green yet	https://github.com/IkerAb/Proyecto_final_IA/actions/runs/47018850263	pending
+2026-12-03T02:22:56Z	audit	supersede unit1 rsync claim; copy via cp after rsync missing	trail review flagged lines 9-10 disagreement	bc-214273a9-5df3-5bec-a2b2-8cf6f5a0f3d8	superseded
+2026-12-03T02:22:56Z	audit	revise inventory; Origin has busqueda; smoke now includes infer; Gradio still boot-only	trail review flagged stale inventory and missing infer	bc-214273a9-5df3-5bec-a2b2-8cf6f5a0f3d8	updated
+2026-12-03T02:22:56Z	verify	PR8 CI tip 289fdda pytest+docker success	prove GH checks on current tip after 4e21a05	https://github.com/IkerAb/Proyecto_final_IA/actions/runs/47018850263	CI green

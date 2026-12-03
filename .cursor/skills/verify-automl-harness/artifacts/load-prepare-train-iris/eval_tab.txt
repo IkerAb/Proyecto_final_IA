@@ -1,0 +1,189 @@
+AutoML Harness
+
+Sube un dataset tabular (CSV) o de imágenes (ZIP con <clase>/<imagen>), elige qué predecir y ajusta los hiperparámetros: la herramienta preprocesa sin data leakage, entrena una red neuronal en PyTorch con retropropagación y Early Stopping, y evalúa sobre un Test Set aislado.
+
+1 · Datos
+2 · Entrenamiento
+3 · Evaluación en Test
+4 · Inferencia
+Benchmarks
+1 · Datos
+2 · Entrenamiento
+3 · Evaluación en Test
+4 · Inferencia
+Benchmarks
+Test Set aislado (15 ejemplos) · accuracy = 1.0000
+
+Evaluado una sola vez con los pesos de la mejor época según Validation; Test no participó en el entrenamiento, en el Early Stopping ni en el preprocesamiento.
+
+Métricas
+
+Métricas
+métrica
+	
+valor
+
+
+precision_macro
+	
+15
+Métricas
+métrica
+	
+valor
+
+
+accuracy
+	
+1
+
+
+precision_macro
+	
+1
+
+
+recall_macro
+	
+1
+
+
+f1_macro
+	
+1
+
+
+n_test
+	
+15
+Mejor checkpoint (.pt)
+best_vngdpwiw_20261202_222542
+.pt
+4.5 KB ⇣
+
+Matriz de confusión (filas = real, columnas = predicho)
+
+Matriz de confusión (filas = real, columnas = predicho)
+real \ pred
+	
+pred Iris-setosa
+	
+pred Iris-versicolor
+	
+pred Iris-virginica
+
+
+Iris-versicolor
+	
+5
+	
+0
+	
+0
+Matriz de confusión (filas = real, columnas = predicho)
+real \ pred
+	
+pred Iris-setosa
+	
+pred Iris-versicolor
+	
+pred Iris-virginica
+
+
+Iris-setosa
+	
+5
+	
+0
+	
+0
+
+
+Iris-versicolor
+	
+0
+	
+5
+	
+0
+
+
+Iris-virginica
+	
+0
+	
+0
+	
+5
+
+Métricas por clase
+
+Métricas por clase
+clase
+	
+precision
+	
+recall
+	
+f1
+	
+soporte
+
+
+Iris-versicolor
+	
+1
+	
+1
+	
+1
+	
+5
+Métricas por clase
+clase
+	
+precision
+	
+recall
+	
+f1
+	
+soporte
+
+
+Iris-setosa
+	
+1
+	
+1
+	
+1
+	
+5
+
+
+Iris-versicolor
+	
+1
+	
+1
+	
+1
+	
+5
+
+
+Iris-virginica
+	
+1
+	
+1
+	
+1
+	
+5
+Use via API
+·
+Built with Gradio
+·
+Settings

@@ -197,6 +197,24 @@ def _as_path(source: Any) -> Path:
     raise TypeError(f"No sé leer una fuente de tipo {type(source).__name__}")
 
 
+def _looks_like_header_row(values: Sequence[Any]) -> bool:
+    """True si la fila parece nombres de columna (únicos y mayormente no numéricos)."""
+    cells = [str(v).strip() for v in values]
+    if len(cells) < 2 or any(cell == "" for cell in cells):
+        return False
+    if len(set(cells)) != len(cells):
+        return False
+    numericish = 0
+    for cell in cells:
+        try:
+            float(cell)
+            numericish += 1
+        except ValueError:
+            pass
+    # Encabezado típico: casi ningún valor parsea como número puro.
+    return numericish <= max(1, len(cells) // 4)
+
+
 def read_csv(source: Any) -> pd.DataFrame:
     """Lee un CSV detectando separador (``, ; tab |``), codificación y encabezado."""
     raw = _as_path(source).read_bytes()
@@ -219,6 +237,13 @@ def read_csv(source: Any) -> pd.DataFrame:
         has_header = csv.Sniffer().has_header(sample)
     except csv.Error:
         has_header = True
+
+    # UCI / tablas cortas: el Sniffer a veces niega el header aunque la fila 0 sea textual.
+    if not has_header:
+        first_line = next((ln for ln in text.splitlines() if ln.strip()), "")
+        probe = next(csv.reader([first_line], delimiter=sep))
+        if _looks_like_header_row(probe):
+            has_header = True
 
     df = pd.read_csv(
         io.StringIO(text),
@@ -742,24 +767,6 @@ def augment_images(
     return F.grid_sample(batch, grid, padding_mode="border", align_corners=False)
 
 
-def class_balance(y: np.ndarray, class_names: Sequence[str], threshold: float = 3.0) -> dict[str, Any]:
-    """Resumen del balance de clases en Train y aviso si la mayor supera ``threshold`` veces a la menor."""
-    counts = np.bincount(np.asarray(y, dtype=np.int64).ravel(), minlength=len(class_names))
-    present = counts[counts > 0]
-    ratio = float(present.max() / present.min()) if len(present) else 1.0
-    info: dict[str, Any] = {
-        "conteo_train": {str(c): int(n) for c, n in zip(class_names, counts)},
-        "razon_mayor_menor": round(ratio, 2),
-        "desbalanceado": bool(ratio > threshold or (counts == 0).any()),
-    }
-    if info["desbalanceado"]:
-        info["aviso"] = (
-            f"La clase más frecuente tiene {ratio:.1f}× más ejemplos que la menos frecuente. "
-            "Mira el F1 macro y no solo la accuracy, y considera activar 'pesos por clase'."
-        )
-    return info
-
-
 # ---------------------------------------------------------------------------
 # Paquete de datos listo para el motor de entrenamiento
 # ---------------------------------------------------------------------------
@@ -789,11 +796,6 @@ class DataBundle:
     target: str | None
     seed: int
     report: dict[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        # El balance se mide solo en Train: es lo que ve el modelo y lo que usarían los pesos por clase.
-        if self.task == "classification" and self.class_names and "balance" not in self.report:
-            self.report["balance"] = class_balance(self.y_train, self.class_names)
 
     @property
     def input_shape(self) -> tuple[int, ...]:
@@ -1080,7 +1082,8 @@ def _add_diagnostics(bundle: DataBundle) -> None:
         if train_counts and max(train_counts) / min(train_counts) >= IMBALANCE_WARN_RATIO:
             warnings_.append(
                 f"Clases desbalanceadas en Train ({max(train_counts)} vs {min(train_counts)} ejemplos): "
-                "usa bundle.class_weights en la función de pérdida y no te fíes solo del accuracy."
+                "activa «Pesos por clase» al entrenar (usa bundle.class_weights) y mira el F1 macro, "
+                "no solo el accuracy."
             )
     pre_report = bundle.report.get("preprocesamiento", {})
     if pre_report.get("numericas_con_valores_invalidos"):

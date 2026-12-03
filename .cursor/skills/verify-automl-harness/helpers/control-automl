@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Thin wrapper so recipes can call `control-automl <cmd>`.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+export PATH="${HOME}/.local/bin:${PATH}"
+exec python3 "$ROOT/control_automl.py" "$@"

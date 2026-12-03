@@ -1,0 +1,1620 @@
+{
+  "seed": 42,
+  "decision_rule": "clf: 0.4*acc+0.3*f1+0.3*min_recall; reg: clip(R2,0,1); global=mean composite; noise floor 0.01",
+  "datasets": [
+    "adult",
+    "car",
+    "dropout",
+    "air",
+    "credit"
+  ],
+  "runs": [
+    {
+      "task": "classification",
+      "mode": "fixed",
+      "class_weight": "none",
+      "majority_label": "<=50K",
+      "majority_rate": 0.7590657652120467,
+      "best_epoch": 16,
+      "best_val_loss": 0.31023252464615647,
+      "test_accuracy": 0.8555623847572219,
+      "test_f1_macro": 0.7950632291939692,
+      "test_recall_macro": 0.7847083367760059,
+      "minority_recall": 0.648,
+      "gap_pp": 9.64966195451752,
+      "composite": 0.7751439226610796,
+      "per_class": [
+        {
+          "clase": "<=50K",
+          "precision": 0.8918,
+          "recall": 0.9215,
+          "f1": 0.9064,
+          "soporte": 2470
+        },
+        {
+          "clase": ">50K",
+          "precision": 0.7236,
+          "recall": 0.648,
+          "f1": 0.6837,
+          "soporte": 784
+        }
+      ],
+      "seconds": 4.79,
+      "hparams": {
+        "hidden_layers": [
+          64,
+          32
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.1,
+        "batch_size": 128,
+        "class_weight": "none"
+      },
+      "dataset": "adult"
+    },
+    {
+      "task": "classification",
+      "mode": "auto_tune",
+      "class_weight": "none",
+      "majority_label": "<=50K",
+      "majority_rate": 0.7590657652120467,
+      "best_epoch": 11,
+      "best_val_loss": 0.31198892711713844,
+      "test_accuracy": 0.8524892440073756,
+      "test_f1_macro": 0.7831544890985818,
+      "test_recall_macro": 0.7648356812360572,
+      "minority_recall": 0.5957,
+      "gap_pp": 9.342347879532886,
+      "composite": 0.7546520443325248,
+      "per_class": [
+        {
+          "clase": "<=50K",
+          "precision": 0.8792,
+          "recall": 0.934,
+          "f1": 0.9058,
+          "soporte": 2470
+        },
+        {
+          "clase": ">50K",
+          "precision": 0.7413,
+          "recall": 0.5957,
+          "f1": 0.6605,
+          "soporte": 784
+        }
+      ],
+      "search_best_val_loss": 0.31295504081666875,
+      "trials": [
+        {
+          "trial": 1,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.31295504081666875
+        },
+        {
+          "trial": 2,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.313777727679966
+        },
+        {
+          "trial": 3,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.3162172017796463
+        },
+        {
+          "trial": 4,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.3165674161603279
+        }
+      ],
+      "seconds": 7.51,
+      "hparams": {
+        "hidden_layers": [
+          16
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.0,
+        "batch_size": 128,
+        "class_weight": "none"
+      },
+      "dataset": "adult"
+    },
+    {
+      "task": "classification",
+      "mode": "fixed",
+      "class_weight": "balanced",
+      "majority_label": "<=50K",
+      "majority_rate": 0.7590657652120467,
+      "best_epoch": 2,
+      "best_val_loss": 0.37285377500096784,
+      "test_accuracy": 0.8082360172095882,
+      "test_f1_macro": 0.7693566964498695,
+      "test_recall_macro": 0.8140445550689912,
+      "minority_recall": 0.8253,
+      "gap_pp": 4.917025199754144,
+      "composite": 0.8016914158187961,
+      "per_class": [
+        {
+          "clase": "<=50K",
+          "precision": 0.9354,
+          "recall": 0.8028,
+          "f1": 0.8641,
+          "soporte": 2470
+        },
+        {
+          "clase": ">50K",
+          "precision": 0.5705,
+          "recall": 0.8253,
+          "f1": 0.6747,
+          "soporte": 784
+        }
+      ],
+      "seconds": 1.53,
+      "hparams": {
+        "hidden_layers": [
+          64,
+          32
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.1,
+        "batch_size": 128,
+        "class_weight": "balanced"
+      },
+      "dataset": "adult"
+    },
+    {
+      "task": "classification",
+      "mode": "auto_tune",
+      "class_weight": "balanced",
+      "majority_label": "<=50K",
+      "majority_rate": 0.7590657652120467,
+      "best_epoch": 11,
+      "best_val_loss": 0.3702731773980791,
+      "test_accuracy": 0.8057775046097111,
+      "test_f1_macro": 0.768484095248388,
+      "test_recall_macro": 0.8172137073452863,
+      "minority_recall": 0.8393,
+      "gap_pp": 4.671173939766438,
+      "composite": 0.8046462304184008,
+      "per_class": [
+        {
+          "clase": "<=50K",
+          "precision": 0.9397,
+          "recall": 0.7951,
+          "f1": 0.8614,
+          "soporte": 2470
+        },
+        {
+          "clase": ">50K",
+          "precision": 0.5653,
+          "recall": 0.8393,
+          "f1": 0.6756,
+          "soporte": 784
+        }
+      ],
+      "search_best_val_loss": 0.37104152235504156,
+      "trials": [
+        {
+          "trial": 1,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.37104152235504156
+        },
+        {
+          "trial": 2,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.3727104120373213
+        },
+        {
+          "trial": 3,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.37554220575896524
+        },
+        {
+          "trial": 4,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.37389558586666904
+        }
+      ],
+      "seconds": 7.38,
+      "hparams": {
+        "hidden_layers": [
+          16
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.0,
+        "batch_size": 128,
+        "class_weight": "balanced"
+      },
+      "dataset": "adult"
+    },
+    {
+      "task": "classification",
+      "mode": "fixed",
+      "class_weight": "none",
+      "majority_label": "unacc",
+      "majority_rate": 0.7034883720930233,
+      "best_epoch": 58,
+      "best_val_loss": 0.10175084416893707,
+      "test_accuracy": 0.9883720930232558,
+      "test_f1_macro": 0.9733216299606341,
+      "test_recall_macro": 0.9622195985832349,
+      "minority_recall": 0.9523666666666667,
+      "gap_pp": 28.48837209302325,
+      "composite": 0.9730553261974926,
+      "per_class": [
+        {
+          "clase": "acc",
+          "precision": 0.95,
+          "recall": 1.0,
+          "f1": 0.9744,
+          "soporte": 38
+        },
+        {
+          "clase": "good",
+          "precision": 1.0,
+          "recall": 0.8571,
+          "f1": 0.9231,
+          "soporte": 7
+        },
+        {
+          "clase": "unacc",
+          "precision": 1.0,
+          "recall": 0.9917,
+          "f1": 0.9959,
+          "soporte": 121
+        },
+        {
+          "clase": "vgood",
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "soporte": 6
+        }
+      ],
+      "seconds": 0.96,
+      "hparams": {
+        "hidden_layers": [
+          64,
+          32
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.1,
+        "batch_size": 64,
+        "class_weight": "none"
+      },
+      "dataset": "car"
+    },
+    {
+      "task": "classification",
+      "mode": "auto_tune",
+      "class_weight": "none",
+      "majority_label": "unacc",
+      "majority_rate": 0.7034883720930233,
+      "best_epoch": 15,
+      "best_val_loss": 0.057658676529067684,
+      "test_accuracy": 0.9883720930232558,
+      "test_f1_macro": 0.9733216299606341,
+      "test_recall_macro": 0.9622195985832349,
+      "minority_recall": 0.9523666666666667,
+      "gap_pp": 28.48837209302325,
+      "composite": 0.9730553261974926,
+      "per_class": [
+        {
+          "clase": "acc",
+          "precision": 0.95,
+          "recall": 1.0,
+          "f1": 0.9744,
+          "soporte": 38
+        },
+        {
+          "clase": "good",
+          "precision": 1.0,
+          "recall": 0.8571,
+          "f1": 0.9231,
+          "soporte": 7
+        },
+        {
+          "clase": "unacc",
+          "precision": 1.0,
+          "recall": 0.9917,
+          "f1": 0.9959,
+          "soporte": 121
+        },
+        {
+          "clase": "vgood",
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "soporte": 6
+        }
+      ],
+      "search_best_val_loss": 0.057658676529067684,
+      "trials": [
+        {
+          "trial": 1,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.37579704495682115
+        },
+        {
+          "trial": 2,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.3823934605066804
+        },
+        {
+          "trial": 3,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.18120472424331752
+        },
+        {
+          "trial": 4,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.16084630855883675
+        },
+        {
+          "trial": 5,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.19549049899495882
+        },
+        {
+          "trial": 6,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.1967748454932509
+        },
+        {
+          "trial": 7,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.057658676529067684
+        },
+        {
+          "trial": 8,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.08876870932250187
+        }
+      ],
+      "seconds": 2.54,
+      "hparams": {
+        "hidden_layers": [
+          64,
+          32
+        ],
+        "learning_rate": 0.01,
+        "dropout": 0.0,
+        "batch_size": 64,
+        "class_weight": "none"
+      },
+      "dataset": "car"
+    },
+    {
+      "task": "classification",
+      "mode": "fixed",
+      "class_weight": "balanced",
+      "majority_label": "unacc",
+      "majority_rate": 0.7034883720930233,
+      "best_epoch": 54,
+      "best_val_loss": 0.07093195180440771,
+      "test_accuracy": 0.9709302325581395,
+      "test_f1_macro": 0.9655590717299578,
+      "test_recall_macro": 0.9896694214876033,
+      "minority_recall": 1.0,
+      "gap_pp": 26.74418604651162,
+      "composite": 0.9780398145422431,
+      "per_class": [
+        {
+          "clase": "acc",
+          "precision": 0.9048,
+          "recall": 1.0,
+          "f1": 0.95,
+          "soporte": 38
+        },
+        {
+          "clase": "good",
+          "precision": 0.875,
+          "recall": 1.0,
+          "f1": 0.9333,
+          "soporte": 7
+        },
+        {
+          "clase": "unacc",
+          "precision": 1.0,
+          "recall": 0.9587,
+          "f1": 0.9789,
+          "soporte": 121
+        },
+        {
+          "clase": "vgood",
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "soporte": 6
+        }
+      ],
+      "seconds": 0.97,
+      "hparams": {
+        "hidden_layers": [
+          64,
+          32
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.1,
+        "batch_size": 64,
+        "class_weight": "balanced"
+      },
+      "dataset": "car"
+    },
+    {
+      "task": "classification",
+      "mode": "auto_tune",
+      "class_weight": "balanced",
+      "majority_label": "unacc",
+      "majority_rate": 0.7034883720930233,
+      "best_epoch": 53,
+      "best_val_loss": 0.03264502418794851,
+      "test_accuracy": 0.9941860465116279,
+      "test_f1_macro": 0.9957159023549065,
+      "test_recall_macro": 0.9979338842975207,
+      "minority_recall": 1.0,
+      "gap_pp": 29.06976744186046,
+      "composite": 0.9963891893111232,
+      "per_class": [
+        {
+          "clase": "acc",
+          "precision": 0.9744,
+          "recall": 1.0,
+          "f1": 0.987,
+          "soporte": 38
+        },
+        {
+          "clase": "good",
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "soporte": 7
+        },
+        {
+          "clase": "unacc",
+          "precision": 1.0,
+          "recall": 0.9917,
+          "f1": 0.9959,
+          "soporte": 121
+        },
+        {
+          "clase": "vgood",
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "soporte": 6
+        }
+      ],
+      "search_best_val_loss": 0.05132081299677663,
+      "trials": [
+        {
+          "trial": 1,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.47580087047883834
+        },
+        {
+          "trial": 2,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.500727930973316
+        },
+        {
+          "trial": 3,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.10989070795048242
+        },
+        {
+          "trial": 4,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.12281987858914781
+        },
+        {
+          "trial": 5,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.13509483566914482
+        },
+        {
+          "trial": 6,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.15819527568488284
+        },
+        {
+          "trial": 7,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.05132081299677663
+        },
+        {
+          "trial": 8,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.06497954542952022
+        }
+      ],
+      "seconds": 2.9,
+      "hparams": {
+        "hidden_layers": [
+          64,
+          32
+        ],
+        "learning_rate": 0.01,
+        "dropout": 0.0,
+        "batch_size": 64,
+        "class_weight": "balanced"
+      },
+      "dataset": "car"
+    },
+    {
+      "task": "classification",
+      "mode": "fixed",
+      "class_weight": "none",
+      "majority_label": "Graduate",
+      "majority_rate": 0.5,
+      "best_epoch": 26,
+      "best_val_loss": 0.5266330191028845,
+      "test_accuracy": 0.7828054298642534,
+      "test_f1_macro": 0.7033069619416477,
+      "test_recall_macro": 0.6953133928530613,
+      "minority_recall": 0.58145,
+      "gap_pp": 28.28054298642534,
+      "composite": 0.6985492605281957,
+      "per_class": [
+        {
+          "clase": "Dropout",
+          "precision": 0.837,
+          "recall": 0.7958,
+          "f1": 0.8159,
+          "soporte": 142
+        },
+        {
+          "clase": "Enrolled",
+          "precision": 0.5179,
+          "recall": 0.3671,
+          "f1": 0.4296,
+          "soporte": 79
+        },
+        {
+          "clase": "Graduate",
+          "precision": 0.8127,
+          "recall": 0.9231,
+          "f1": 0.8644,
+          "soporte": 221
+        }
+      ],
+      "seconds": 1.33,
+      "hparams": {
+        "hidden_layers": [
+          64,
+          32
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.1,
+        "batch_size": 64,
+        "class_weight": "none"
+      },
+      "dataset": "dropout"
+    },
+    {
+      "task": "classification",
+      "mode": "auto_tune",
+      "class_weight": "none",
+      "majority_label": "Graduate",
+      "majority_rate": 0.5,
+      "best_epoch": 26,
+      "best_val_loss": 0.5266330191028845,
+      "test_accuracy": 0.7828054298642534,
+      "test_f1_macro": 0.7033069619416477,
+      "test_recall_macro": 0.6953133928530613,
+      "minority_recall": 0.58145,
+      "gap_pp": 28.28054298642534,
+      "composite": 0.6985492605281957,
+      "per_class": [
+        {
+          "clase": "Dropout",
+          "precision": 0.837,
+          "recall": 0.7958,
+          "f1": 0.8159,
+          "soporte": 142
+        },
+        {
+          "clase": "Enrolled",
+          "precision": 0.5179,
+          "recall": 0.3671,
+          "f1": 0.4296,
+          "soporte": 79
+        },
+        {
+          "clase": "Graduate",
+          "precision": 0.8127,
+          "recall": 0.9231,
+          "f1": 0.8644,
+          "soporte": 221
+        }
+      ],
+      "search_best_val_loss": 0.5382339339493091,
+      "trials": [
+        {
+          "trial": 1,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.5670474501280429
+        },
+        {
+          "trial": 2,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.5713130535713437
+        },
+        {
+          "trial": 3,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.5545178005980584
+        },
+        {
+          "trial": 4,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.5527730097081807
+        },
+        {
+          "trial": 5,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.5421195824044015
+        },
+        {
+          "trial": 6,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.5382339339493091
+        },
+        {
+          "trial": 7,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.5444993484370058
+        },
+        {
+          "trial": 8,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.5565813369460354
+        }
+      ],
+      "seconds": 4.28,
+      "hparams": {
+        "hidden_layers": [
+          64,
+          32
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.1,
+        "batch_size": 64,
+        "class_weight": "none"
+      },
+      "dataset": "dropout"
+    },
+    {
+      "task": "classification",
+      "mode": "fixed",
+      "class_weight": "balanced",
+      "majority_label": "Graduate",
+      "majority_rate": 0.5,
+      "best_epoch": 19,
+      "best_val_loss": 0.6330700588011042,
+      "test_accuracy": 0.748868778280543,
+      "test_f1_macro": 0.7094982628006576,
+      "test_recall_macro": 0.7191653846557206,
+      "minority_recall": 0.68055,
+      "gap_pp": 24.8868778280543,
+      "composite": 0.7165619901524145,
+      "per_class": [
+        {
+          "clase": "Dropout",
+          "precision": 0.856,
+          "recall": 0.7535,
+          "f1": 0.8015,
+          "soporte": 142
+        },
+        {
+          "clase": "Enrolled",
+          "precision": 0.4174,
+          "recall": 0.6076,
+          "f1": 0.4948,
+          "soporte": 79
+        },
+        {
+          "clase": "Graduate",
+          "precision": 0.8713,
+          "recall": 0.7964,
+          "f1": 0.8322,
+          "soporte": 221
+        }
+      ],
+      "seconds": 1.06,
+      "hparams": {
+        "hidden_layers": [
+          64,
+          32
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.1,
+        "batch_size": 64,
+        "class_weight": "balanced"
+      },
+      "dataset": "dropout"
+    },
+    {
+      "task": "classification",
+      "mode": "auto_tune",
+      "class_weight": "balanced",
+      "majority_label": "Graduate",
+      "majority_rate": 0.5,
+      "best_epoch": 15,
+      "best_val_loss": 0.6368693971741549,
+      "test_accuracy": 0.755656108597285,
+      "test_f1_macro": 0.7112391700144833,
+      "test_recall_macro": 0.7180742972065741,
+      "minority_recall": 0.6720999999999999,
+      "gap_pp": 25.565610859728505,
+      "composite": 0.7172641944432591,
+      "per_class": [
+        {
+          "clase": "Dropout",
+          "precision": 0.8462,
+          "recall": 0.7746,
+          "f1": 0.8088,
+          "soporte": 142
+        },
+        {
+          "clase": "Enrolled",
+          "precision": 0.4245,
+          "recall": 0.5696,
+          "f1": 0.4865,
+          "soporte": 79
+        },
+        {
+          "clase": "Graduate",
+          "precision": 0.8689,
+          "recall": 0.81,
+          "f1": 0.8384,
+          "soporte": 221
+        }
+      ],
+      "search_best_val_loss": 0.6413563588133784,
+      "trials": [
+        {
+          "trial": 1,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.6696868719150466
+        },
+        {
+          "trial": 2,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.6739505711043123
+        },
+        {
+          "trial": 3,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.66490413884277
+        },
+        {
+          "trial": 4,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.6569459727601596
+        },
+        {
+          "trial": 5,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.6413563588133784
+        },
+        {
+          "trial": 6,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.6430637436849538
+        },
+        {
+          "trial": 7,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.6439229348174067
+        },
+        {
+          "trial": 8,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.6637323989825109
+        }
+      ],
+      "seconds": 3.59,
+      "hparams": {
+        "hidden_layers": [
+          64,
+          32
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.0,
+        "batch_size": 64,
+        "class_weight": "balanced"
+      },
+      "dataset": "dropout"
+    },
+    {
+      "task": "regression",
+      "mode": "fixed",
+      "class_weight": "n/a",
+      "best_epoch": 22,
+      "best_val_loss": 0.0643428630418324,
+      "test_rmse": 0.5517003383155142,
+      "test_mae": 0.2978199114988064,
+      "test_r2": 0.853103357731685,
+      "composite": 0.853103357731685,
+      "seconds": 1.68,
+      "hparams": {
+        "hidden_layers": [
+          64,
+          32
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.1,
+        "batch_size": 64,
+        "class_weight": "none"
+      },
+      "dataset": "air"
+    },
+    {
+      "task": "regression",
+      "mode": "auto_tune",
+      "class_weight": "n/a",
+      "best_epoch": 22,
+      "best_val_loss": 0.059405980969883865,
+      "test_rmse": 0.5339693932674606,
+      "test_mae": 0.28804228649637703,
+      "test_r2": 0.8623937699044357,
+      "composite": 0.8623937699044357,
+      "search_best_val_loss": 0.06449645240214098,
+      "trials": [
+        {
+          "trial": 1,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.07106225553266597
+        },
+        {
+          "trial": 2,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.07169221644356889
+        },
+        {
+          "trial": 3,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.06723311021709305
+        },
+        {
+          "trial": 4,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.06933040180450215
+        },
+        {
+          "trial": 5,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.06579282965715062
+        },
+        {
+          "trial": 6,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.06805655798238705
+        },
+        {
+          "trial": 7,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.06449645240214098
+        },
+        {
+          "trial": 8,
+          "hparams": {
+            "hidden_layers": [
+              64,
+              32
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.06789328104223229
+        }
+      ],
+      "seconds": 5.84,
+      "hparams": {
+        "hidden_layers": [
+          64,
+          32
+        ],
+        "learning_rate": 0.01,
+        "dropout": 0.0,
+        "batch_size": 64,
+        "class_weight": "none"
+      },
+      "dataset": "air"
+    },
+    {
+      "task": "classification",
+      "mode": "fixed",
+      "class_weight": "none",
+      "majority_label": "0",
+      "majority_rate": 0.7787049399198932,
+      "best_epoch": 16,
+      "best_val_loss": 0.4370311449717234,
+      "test_accuracy": 0.822429906542056,
+      "test_f1_macro": 0.6890959494960764,
+      "test_recall_macro": 0.6635731413472772,
+      "minority_recall": 0.3786,
+      "gap_pp": 4.372496662216285,
+      "composite": 0.6492807474656453,
+      "per_class": [
+        {
+          "clase": "0",
+          "precision": 0.843,
+          "recall": 0.9486,
+          "f1": 0.8927,
+          "soporte": 2333
+        },
+        {
+          "clase": "1",
+          "precision": 0.6765,
+          "recall": 0.3786,
+          "f1": 0.4855,
+          "soporte": 663
+        }
+      ],
+      "seconds": 2.67,
+      "hparams": {
+        "hidden_layers": [
+          64,
+          32
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.1,
+        "batch_size": 256,
+        "class_weight": "none"
+      },
+      "dataset": "credit"
+    },
+    {
+      "task": "classification",
+      "mode": "auto_tune",
+      "class_weight": "none",
+      "majority_label": "0",
+      "majority_rate": 0.7787049399198932,
+      "best_epoch": 20,
+      "best_val_loss": 0.4432944808855111,
+      "test_accuracy": 0.8204272363150867,
+      "test_f1_macro": 0.691684647048922,
+      "test_recall_macro": 0.66768555818252,
+      "minority_recall": 0.3937,
+      "gap_pp": 4.172229639519354,
+      "composite": 0.6537862886407113,
+      "per_class": [
+        {
+          "clase": "0",
+          "precision": 0.8453,
+          "recall": 0.9417,
+          "f1": 0.8909,
+          "soporte": 2333
+        },
+        {
+          "clase": "1",
+          "precision": 0.6574,
+          "recall": 0.3937,
+          "f1": 0.4925,
+          "soporte": 663
+        }
+      ],
+      "search_best_val_loss": 0.4530287249051693,
+      "trials": [
+        {
+          "trial": 1,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.45688182873291533
+        },
+        {
+          "trial": 2,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.45881516785473675
+        },
+        {
+          "trial": 3,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.4530287249051693
+        },
+        {
+          "trial": 4,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.4543981270210163
+        }
+      ],
+      "seconds": 6.37,
+      "hparams": {
+        "hidden_layers": [
+          16
+        ],
+        "learning_rate": 0.01,
+        "dropout": 0.0,
+        "batch_size": 256,
+        "class_weight": "none"
+      },
+      "dataset": "credit"
+    },
+    {
+      "task": "classification",
+      "mode": "fixed",
+      "class_weight": "balanced",
+      "majority_label": "0",
+      "majority_rate": 0.7787049399198932,
+      "best_epoch": 20,
+      "best_val_loss": 0.5657236539685093,
+      "test_accuracy": 0.7770360480640854,
+      "test_f1_macro": 0.7063398480671496,
+      "test_recall_macro": 0.7305161241521898,
+      "minority_recall": 0.6471,
+      "gap_pp": -0.16688918558077637,
+      "composite": 0.7168463736457791,
+      "per_class": [
+        {
+          "clase": "0",
+          "precision": 0.8903,
+          "recall": 0.814,
+          "f1": 0.8504,
+          "soporte": 2333
+        },
+        {
+          "clase": "1",
+          "precision": 0.4971,
+          "recall": 0.6471,
+          "f1": 0.5623,
+          "soporte": 663
+        }
+      ],
+      "seconds": 2.8,
+      "hparams": {
+        "hidden_layers": [
+          64,
+          32
+        ],
+        "learning_rate": 0.001,
+        "dropout": 0.1,
+        "batch_size": 256,
+        "class_weight": "balanced"
+      },
+      "dataset": "credit"
+    },
+    {
+      "task": "classification",
+      "mode": "auto_tune",
+      "class_weight": "balanced",
+      "majority_label": "0",
+      "majority_rate": 0.7787049399198932,
+      "best_epoch": 20,
+      "best_val_loss": 0.5746213535805882,
+      "test_accuracy": 0.7746995994659546,
+      "test_f1_macro": 0.7041538277210628,
+      "test_recall_macro": 0.7290159098358588,
+      "minority_recall": 0.6471,
+      "gap_pp": -0.4005340453938633,
+      "composite": 0.7152559881027007,
+      "per_class": [
+        {
+          "clase": "0",
+          "precision": 0.8899,
+          "recall": 0.811,
+          "f1": 0.8486,
+          "soporte": 2333
+        },
+        {
+          "clase": "1",
+          "precision": 0.4931,
+          "recall": 0.6471,
+          "f1": 0.5597,
+          "soporte": 663
+        }
+      ],
+      "search_best_val_loss": 0.5818705551418257,
+      "trials": [
+        {
+          "trial": 1,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.5883007369361244
+        },
+        {
+          "trial": 2,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.001,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.5895893954419278
+        },
+        {
+          "trial": 3,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.0
+          },
+          "best_val_loss": 0.5818705551418257
+        },
+        {
+          "trial": 4,
+          "hparams": {
+            "hidden_layers": [
+              16
+            ],
+            "learning_rate": 0.01,
+            "dropout": 0.1
+          },
+          "best_val_loss": 0.5853012593181522
+        }
+      ],
+      "seconds": 6.6,
+      "hparams": {
+        "hidden_layers": [
+          16
+        ],
+        "learning_rate": 0.01,
+        "dropout": 0.0,
+        "batch_size": 256,
+        "class_weight": "balanced"
+      },
+      "dataset": "credit"
+    }
+  ],
+  "verdict": {
+    "heuristic": "clf: 0.4*acc+0.3*f1+0.3*min_recall; reg: clip(R2,0,1); global=mean composite; noise floor 0.01",
+    "per_dataset": {
+      "adult": {
+        "task": "classification",
+        "winner_mode": "auto_tune",
+        "winner_class_weight": "balanced",
+        "composite": 0.8046462304184008,
+        "test_accuracy": 0.8057775046097111,
+        "test_r2": null,
+        "minority_recall": 0.8393,
+        "margin_vs_second": 0.0029548145996046715,
+        "ambiguous": true,
+        "hparams": {
+          "hidden_layers": [
+            16
+          ],
+          "learning_rate": 0.001,
+          "dropout": 0.0,
+          "batch_size": 128,
+          "class_weight": "balanced"
+        }
+      },
+      "car": {
+        "task": "classification",
+        "winner_mode": "auto_tune",
+        "winner_class_weight": "balanced",
+        "composite": 0.9963891893111232,
+        "test_accuracy": 0.9941860465116279,
+        "test_r2": null,
+        "minority_recall": 1.0,
+        "margin_vs_second": 0.0183493747688801,
+        "ambiguous": false,
+        "hparams": {
+          "hidden_layers": [
+            64,
+            32
+          ],
+          "learning_rate": 0.01,
+          "dropout": 0.0,
+          "batch_size": 64,
+          "class_weight": "balanced"
+        }
+      },
+      "dropout": {
+        "task": "classification",
+        "winner_mode": "auto_tune",
+        "winner_class_weight": "balanced",
+        "composite": 0.7172641944432591,
+        "test_accuracy": 0.755656108597285,
+        "test_r2": null,
+        "minority_recall": 0.6720999999999999,
+        "margin_vs_second": 0.0007022042908445547,
+        "ambiguous": true,
+        "hparams": {
+          "hidden_layers": [
+            64,
+            32
+          ],
+          "learning_rate": 0.001,
+          "dropout": 0.0,
+          "batch_size": 64,
+          "class_weight": "balanced"
+        }
+      },
+      "air": {
+        "task": "regression",
+        "winner_mode": "auto_tune",
+        "winner_class_weight": "n/a",
+        "composite": 0.8623937699044357,
+        "test_accuracy": null,
+        "test_r2": 0.8623937699044357,
+        "minority_recall": null,
+        "margin_vs_second": 0.009290412172750728,
+        "ambiguous": true,
+        "hparams": {
+          "hidden_layers": [
+            64,
+            32
+          ],
+          "learning_rate": 0.01,
+          "dropout": 0.0,
+          "batch_size": 64,
+          "class_weight": "none"
+        }
+      },
+      "credit": {
+        "task": "classification",
+        "winner_mode": "fixed",
+        "winner_class_weight": "balanced",
+        "composite": 0.7168463736457791,
+        "test_accuracy": 0.7770360480640854,
+        "test_r2": null,
+        "minority_recall": 0.6471,
+        "margin_vs_second": 0.001590385543078332,
+        "ambiguous": true,
+        "hparams": {
+          "hidden_layers": [
+            64,
+            32
+          ],
+          "learning_rate": 0.001,
+          "dropout": 0.1,
+          "batch_size": 256,
+          "class_weight": "balanced"
+        }
+      }
+    },
+    "recipe_mean_composite": {
+      "fixed/none": 0.7898265229168197,
+      "auto_tune/none": 0.788487337920672,
+      "fixed/balanced": 0.8032848985398081,
+      "auto_tune/balanced": 0.8083889005688709
+    },
+    "best_global_recipe": {
+      "name": "auto_tune/balanced",
+      "mean_composite": 0.8083889005688709
+    },
+    "recipe_mean_composite_classification_only": {
+      "fixed/none": 0.7740073142131033,
+      "auto_tune/none": 0.7700107299247312,
+      "fixed/balanced": 0.8032848985398081,
+      "auto_tune/balanced": 0.8083889005688709
+    },
+    "best_global_recipe_classification_only": {
+      "name": "auto_tune/balanced",
+      "mean_composite": 0.8083889005688709
+    },
+    "note": "Global recipe means for balance must use classification-only rows; regression has no class_weight cells and would skew auto_tune/none."
+  }
+}

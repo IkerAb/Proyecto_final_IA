@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "locale": "es",
+  "accepted_native": [".csv", ".zip"],
+  "accepted_native_note": "CSV y ZIP ya son formato del data manager. El gate los revisa igual (heurística y LLM), igual que las carpetas de imágenes. Solo se reescriben si el usuario confirma una edición.",
+  "translators": ["xlsx", "tsv", "txt", "json", "jsonl", "gzip_delimited", "tar_images"],
+  "limits": {
+    "max_bytes": 52428800,
+    "sample_rows_for_llm": 8,
+    "max_questions": 5,
+    "max_llm_calls": 2
+  },
+  "llm": {
+    "provider_env": "INTAKE_LLM_PROVIDER",
+    "default_provider": "ollama",
+    "ollama_host": "http://127.0.0.1:11434",
+    "model": "qwen2.5:1.5b",
+    "temperature": 0
+  },
+  "ask_only": ["sheet", "header_row", "nested_json", "image_label_source", "confirm_edits"],
+  "never_ask": ["delimiter", "encoding", "null_tokens", "duplicates", "scaling", "split", "hyperparameters"],
+  "edit_catalog": [
+    "select_sheet",
+    "set_header_row",
+    "replace_decimal_comma",
+    "strip_unit_suffix",
+    "drop_columns",
+    "rename_columns",
+    "drop_preamble_lines",
+    "flatten_json_once",
+    "set_image_label_source"
+  ],
+  "warnings": {
+    "imbalance_ratio": 10,
+    "null_frac": 0.5,
+    "id_name_patterns": ["^id$", "_id$", "^uuid$"]
+  },
+  "columns": {
+    "exclude": [],
+    "ordinal_orders": {},
+    "leak_names": [],
+    "target_candidates": ["y", "target", "species"]
+  },
+  "images": {
+    "extensions": [".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp"],
+    "min_classes": 2,
+    "label_sources": ["parent_folder", "filename_prefix", "sidecar_csv"]
+  },
+  "hard_rules": [
+    "No mutar sin confirmación del usuario",
+    "No inventar filas ni clases",
+    "Solo ops del edit_catalog",
+    "No APIs de pago; Ollama local o mock"
+  ]
+}

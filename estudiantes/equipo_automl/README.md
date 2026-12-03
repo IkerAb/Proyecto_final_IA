@@ -15,6 +15,10 @@ Validation.
 | Core Engine & Backprop | `trainer_engine.py` | Integrante 2 | listo: MLP, CNN, early stopping y checkpoint |
 | UI, métricas, Docker y benchmarks | `app.py`, `metrics.py`, `presets.py`, `scripts/benchmark.py`, `Dockerfile` | Integrante 3 | ✅ listo + pruebas |
 | Búsqueda de hiperparámetros (AutoML) | `busqueda.py`, `scripts/busqueda_hparams.py` | — | ✅ listo + pruebas |
+| Intake (revisión LLM local) | `intake/` | compartido (no toca `prepare_*`) | ✅ CSV/ZIP y otros; Qwen/Ollama o mock |
+
+**Coordinación:** `intake/` se cablea solo desde `app.py`. No modifica `data_manager.prepare_*` ni la
+unificación de pesos de clase. Revisad `intake/context.json` como equipo.
 
 Para probar solo el motor, sin la interfaz:
 
@@ -55,9 +59,20 @@ Las pruebas también corren en GitHub Actions (`.github/workflows/pruebas.yml`) 
 ## Arquitectura
 
 ```
-CSV / ZIP ──► data_manager ──► DataBundle ──► trainer_engine ──► TrainResult ──► metrics ──► app (Gradio)
-             (Integrante 1)   X/y train,val,   (Integrante 2)    mejor modelo    (Test)     (Integrante 3)
-                              test + preproc.                    + checkpoint .pt
+upload ─► intake/ (revisa TODO: csv/zip/xlsx/…) ─► data_manager ─► trainer_engine ─► app
+          (Ollama qwen2.5:1.5b o mock)              (Integrante 1)   (Integrante 2)
+```
+
+### 0. Intake (`intake/`)
+
+Revisa **todos** los uploads (incluidos CSV/ZIP nativos). Traduce formatos no nativos; propone
+ediciones de un catálogo fijo y solo las aplica tras confirmación en la UI. LLM local vía Ollama
+(`qwen2.5:1.5b`); `INTAKE_LLM_PROVIDER=mock` en CI/Docker.
+
+```bash
+ollama pull qwen2.5:1.5b   # opcional
+export INTAKE_LLM_PROVIDER=ollama   # o mock
+python app.py
 ```
 
 ### 1. Data Manager (`data_manager.py`)
@@ -100,7 +115,7 @@ que antes; un checkpoint viejo se sigue cargando):
 | `batch_norm` | BatchNorm tras cada capa lineal/convolucional | redes más profundas, imágenes |
 | `lr_scheduler="plateau"` | divide el learning rate entre 2 si `val_loss` se estanca | entrenamientos largos |
 | `grad_clip` | recorta la norma del gradiente | learning rates altos, pérdidas que se disparan |
-| `class_weights` | pesa la pérdida con el inverso de la frecuencia de cada clase en Train | clases desbalanceadas |
+| `class_weights` | pesa la pérdida con `bundle.class_weights` (inverso de la frecuencia en Train, del Data Manager) | clases desbalanceadas |
 | `augment` | desplazamientos (±10 %) y rotaciones (±10°) de las imágenes de **Train** | pocos ejemplos por clase |
 
 Comparación en Test con 3 semillas (partición + inicialización):
@@ -109,7 +124,7 @@ Comparación en Test con 3 semillas (partición + inicialización):
 |---|---|---|---|
 | MNIST (2000) | accuracy 0.950 ± 0.004 | **0.978 ± 0.002** | augment + batch_norm + plateau |
 | Iris | accuracy 0.933 ± 0.000 | 0.933 ± 0.000 | batch_norm + plateau (sin ganancia) |
-| Wine Quality | RMSE 0.691 ± 0.022 | 0.697 ± 0.023 | batch_norm + plateau (sin ganancia) |
+| Wine Quality | RMSE 0.620 ± 0.010 | 0.622 ± 0.012 | batch_norm + plateau (sin ganancia) |
 
 Por eso solo el preset de MNIST las activa.
 
@@ -123,7 +138,7 @@ ganador, igual que en un entrenamiento manual.
 ### 3. UI, métricas y benchmarks
 
 - **Pestañas**: 1 Datos (vista previa, objetivo, tarea, columnas a excluir, opciones de
-  preprocesamiento, reporte y aviso de clases desbalanceadas) → 2 Entrenamiento (hiperparámetros,
+  preprocesamiento, reporte y los `avisos` del Data Manager) → 2 Entrenamiento (hiperparámetros,
   mejoras opcionales, curva Train vs Val en vivo) → AutoML (búsqueda con tabla de intentos en
   vivo; el ganador se carga en la pestaña 2) → 3 Evaluación en Test (métricas, matriz de confusión,
   métricas por clase o predicho vs real, descarga del `.pt`, exportación JSON + CSV) →
