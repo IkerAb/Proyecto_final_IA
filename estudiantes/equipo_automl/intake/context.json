@@ -3,12 +3,14 @@
   "locale": "es",
   "accepted_native": [".csv", ".zip"],
   "accepted_native_note": "CSV y ZIP ya son formato del data manager. El gate los revisa igual (heurística y LLM), igual que las carpetas de imágenes. Solo se reescriben si el usuario confirma una edición.",
-  "translators": ["xlsx", "tsv", "txt", "json", "jsonl", "gzip_delimited", "tar_images"],
+  "translators": ["xlsx", "tsv", "texto", "zip_tabular", "json", "jsonl", "gzip_delimited", "tar_images"],
   "limits": {
     "max_bytes": 52428800,
     "sample_rows_for_llm": 8,
     "max_questions": 5,
-    "max_llm_calls": 2
+    "max_llm_calls": 2,
+    "max_tokens_llm": 800,
+    "max_tokens_lectura": 400
   },
   "llm": {
     "provider_env": "INTAKE_LLM_PROVIDER",
@@ -28,7 +30,8 @@
     "rename_columns",
     "drop_preamble_lines",
     "flatten_json_once",
-    "set_image_label_source"
+    "set_image_label_source",
+    "read_text_table"
   ],
   "warnings": {
     "imbalance_ratio": 10,

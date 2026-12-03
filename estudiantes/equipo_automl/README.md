@@ -77,6 +77,28 @@ export INTAKE_LLM_PROVIDER=ollama   # o mock
 python app.py
 ```
 
+Las tablas se leen y traducen con **polars** (el resto de la app sigue con pandas: el intake le
+entrega un CSV).
+
+**Archivos de texto con una tabla.** Además de CSV, XLSX, TSV, JSON/JSONL y `.gz`, acepta
+`.txt`, `.dat`, `.data`, `.prn`, `.asc`, `.md`, `.tab`, `.out` (y cualquier texto con otra
+extensión), un CSV con líneas de título o separador raro, y un ZIP que trae los datos y su
+documentación (el `.names` de UCI o un `README`). Qwen elige **cómo leerlo** entre opciones
+cerradas: formato (separado por un carácter, por espacios, de ancho fijo o Markdown), separador,
+si la primera fila es encabezado y cuántas líneas saltar. Si no hay encabezado, propone nombres
+de columna sacados de la documentación (aunque esté en prosa). Qwen nunca escribe filas: el
+código lee, valida y, si la lectura no es la de un CSV normal, la muestra para que el usuario la
+confirme (edición `read_text_table`). Sin Ollama, las mismas decisiones las toman reglas.
+
+**Protecciones frente al LLM.** Solo se hacen las preguntas de `ask_only` (un modelo pequeño
+inventaba preguntas sin respuesta y la carga se quedaba esperando); las ediciones que cambian
+datos siempre piden confirmación; se descartan ediciones que no corresponden a los datos (comas
+decimales donde no las hay, renombrar sin cambios, usar una fila de datos como encabezado); y cada
+llamada a Ollama tiene tope de tokens (`limits.max_tokens_llm`, `limits.max_tokens_lectura`).
+
+**Formatos que no se leen** (Apple Numbers, aunque se llame `.csv`; `.xls`; `.ods`; Parquet;
+PDF) se rechazan explicando cómo exportarlos.
+
 ### 0b. Asistente de datos (`asistente/`, fase 1)
 
 El LLM actúa como **experto en modelos** para un usuario que solo conoce su negocio. En la

@@ -33,6 +33,7 @@ from asistente.decision import revisar
 from asistente.perfil import Hallazgo
 from intake import run_intake
 from intake.context_loader import get_context
+from intake.lectura import TEXT_SUFFIXES
 from presets import DEFAULT_HPARAMS, PRESETS, load_engine, parse_hidden_layers
 
 ROOT = Path(__file__).resolve().parent
@@ -61,14 +62,15 @@ def _upload_file_types() -> list[str]:
             {
                 "xlsx": [".xlsx"],
                 "tsv": [".tsv"],
-                "txt": [".txt", ".dat"],
+                "texto": sorted(TEXT_SUFFIXES),
                 "json": [".json"],
                 "jsonl": [".jsonl"],
                 "gzip_delimited": [".gz"],
                 "tar_images": [".tar", ".tgz", ".gz"],
             }.get(name, [])
         )
-    return sorted({*native, *extras})
+    # Formatos que no se leen pero sí se aceptan para explicar cómo exportarlos (Numbers, .xls…).
+    return sorted({*native, *extras, ".numbers", ".xls", ".ods", ".parquet"})
 
 
 
