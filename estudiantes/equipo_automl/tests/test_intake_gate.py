@@ -28,7 +28,7 @@ def _class_zip(path: Path, counts: dict[str, int]) -> Path:
 def test_context_json_loads():
     ctx = load_context()
     assert ctx["version"] == 1
-    assert "qwen2.5:1.5b" in ctx["llm"]["model"]
+    assert "qwen2.5" in ctx["llm"]["model"]
     assert ctx["accepted_native"] == [".csv", ".zip"]
     assert "skip_suffixes" not in ctx
     assert "revis" in ctx["accepted_native_note"].lower()

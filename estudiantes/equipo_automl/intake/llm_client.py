@@ -104,7 +104,7 @@ def propose_decision(summary: dict[str, Any], heuristic: dict[str, Any]) -> tupl
 
     llm = get_context().get("llm") or {}
     host = str(llm.get("ollama_host") or "http://127.0.0.1:11434").rstrip("/")
-    model = str(llm.get("model") or "qwen2.5:1.5b")
+    model = str(llm.get("model") or "qwen2.5:7b")
     temperature = float(llm.get("temperature") or 0)
     system = (
         "Eres el asistente de intake del AutoML Harness. "

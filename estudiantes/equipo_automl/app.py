@@ -27,6 +27,10 @@ from PIL import Image
 import busqueda
 import data_manager as dm
 import metrics
+from asistente.acciones import Accion, Receta, accion_para, aplicar_receta, consecuencia
+from asistente.chat import PRIORIDADES, contexto_sesion, describir_propuesta, responder
+from asistente.decision import revisar
+from asistente.perfil import Hallazgo
 from intake import run_intake
 from intake.context_loader import get_context
 from presets import DEFAULT_HPARAMS, PRESETS, load_engine, parse_hidden_layers
@@ -44,6 +48,7 @@ IMPROVEMENT_LABELS = {
     "batch_norm": "BN", "lr_scheduler": "sched", "grad_clip": "clip", "class_weights": "pesos", "augment": "aug",
 }
 
+MAX_PREGUNTAS = 6  # casillas fijas para las preguntas de negocio del asistente
 _STOP_EVENTS: dict[str, threading.Event] = {}
 _ENGINE = None
 
@@ -318,26 +323,40 @@ def suggest_task(raw: dict | None, target: str):
     return gr.update(value=dm.infer_task(df[target])), gr.update(choices=[c for c in df.columns if c != target], value=[])
 
 
-def prepare_data(raw, target, task, exclude, seed, image_size, max_onehot, scaling, drop_duplicates):
+def prepare_data(raw, target, task, exclude, seed, image_size, max_onehot, scaling, drop_duplicates, receta=None):
     if not raw:
         raise gr.Error("Primero carga un dataset")
+    n_cambios = 0
     try:
         if raw["kind"] == "image":
             bundle = dm.prepare_images(raw["path"], image_size=int(image_size), seed=int(seed))
         else:
+            df = dm.read_csv(raw["path"])
+            extra: dict[str, Any] = {}
+            if receta and receta.get("acciones"):
+                # Cambios aceptados del asistente: fila a fila sobre el crudo + opciones de prepare_tabular.
+                df, extra = aplicar_receta(df, Receta.from_dict(receta), target)
+                n_cambios = len(receta["acciones"])
+            # Las exclusiones aceptadas ya se copiaron al desplegable «Columnas a excluir», que es lo que
+            # el usuario ve y puede seguir editando: manda el desplegable.
+            extra.pop("exclude_columns", None)
+            excluded = list(exclude or ())
             bundle = dm.prepare_tabular(
-                dm.read_csv(raw["path"]),
+                df,
                 target,
                 task=task,
                 seed=int(seed),
-                exclude_columns=exclude or (),
+                exclude_columns=excluded,
                 max_onehot=int(max_onehot),
                 scaling=scaling,
                 drop_duplicates=bool(drop_duplicates),
+                **extra,
             )
     except (ValueError, TypeError) as exc:
         raise gr.Error(str(exc)) from exc
     bundle.report["dataset"] = raw["name"]
+    if n_cambios:
+        bundle.report["receta_asistente"] = receta
 
     sizes = bundle.split.sizes()
     leak = bundle.report["leakage"]
@@ -350,9 +369,86 @@ def prepare_data(raw, target, task, exclude, seed, image_size, max_onehot, scali
         f"- Sin data leakage: particiones disjuntas ✅ · estadísticos ajustados solo con las "
         f"{leak['filas_usadas_para_ajustar']} filas de Train ✅"
     )
+    if n_cambios:
+        md += f"\n- 🧠 Se aplicaron {n_cambios} cambio(s) aceptado(s) del asistente (ver `receta_asistente` en el reporte)"
     for aviso in bundle.report.get("avisos", []):
         md += f"\n- ⚠️ {aviso}"
     return bundle, md, bundle.report, split_distribution(bundle)
+
+
+# ---------------------------------------------------------------------------
+# Asistente de datos (fase 1): revisa, propone y pregunta; el usuario confirma
+# ---------------------------------------------------------------------------
+
+
+def _ocultar_asistente():
+    return (None, None, gr.update(visible=False))
+
+
+def revisar_datos(raw, target):
+    """El LLM revisa el dataset: decide ajustes técnicos y prepara preguntas de negocio."""
+    if not raw:
+        raise gr.Error("Primero carga un dataset")
+    if raw["kind"] != "tabular":
+        raise gr.Error("El asistente de datos revisa datasets tabulares (CSV); las imágenes no tienen columnas que limpiar")
+    if not target:
+        raise gr.Error("Elige primero la variable a predecir: de eso dependen las preguntas del asistente")
+    rev = revisar(dm.read_csv(raw["path"]), target)
+
+    meta = rev["llm"]
+    quien = (f"Qwen local (`{meta.get('model')}`)" if meta.get("provider") == "ollama"
+             else f"reglas automáticas ({meta.get('motivo', 'sin LLM')})")
+    md = f"### 🧠 Lo que ve el asistente\n{rev['resumen']}\n\n_Decide: {quien}._"
+    if rev["automatico"]:
+        md += "\n\n**Lo resuelvo yo, sin cambiar tu archivo:**\n" + "\n".join(f"- {a}" for a in rev["automatico"])
+    if not (rev["propuestas"] or rev["preguntas"] or rev["preguntas_opcionales"]):
+        md += "\n\n✅ No hay nada que tengas que decidir. Puedes preparar los datos."
+
+    choices = [(f"{p['texto']} — {p['motivo']}".strip(" —"), p["id"]) for p in rev["propuestas"]]
+    props = gr.update(choices=choices, value=[p["id"] for p in rev["propuestas"]], visible=bool(choices))
+
+    slots, updates = [], []
+    items = [(q, False) for q in rev["preguntas"]] + [(q, True) for q in rev["preguntas_opcionales"]]
+    for q, opcional in items[:MAX_PREGUNTAS]:
+        slots.append(q["id"])
+        label = q["pregunta"].replace("**", "")
+        if opcional:
+            label = "(Opcional: el asistente cree que no hace falta) " + label
+        updates.append(gr.update(visible=True, label=label, choices=["Sí", "No"], value=None, info=q["motivo"] or q["evidencia"]))
+    updates += [gr.update(visible=False, value=None)] * (MAX_PREGUNTAS - len(updates))
+    rev["slots"] = slots
+    return (rev, md, props, *updates, gr.update(visible=True), "")
+
+
+def aplicar_asistente(raw, rev, exclude, aceptadas, *respuestas):
+    """Convierte lo que el usuario confirmó en una receta y la refleja en la pestaña."""
+    if not rev:
+        raise gr.Error("Primero pulsa «Revisar con el asistente»")
+    receta = Receta()
+    lineas: list[str] = []
+    for p in rev["propuestas"]:
+        if p["id"] in (aceptadas or []):
+            receta.acciones.append(Accion.from_dict(p["accion"]))
+            lineas.append(f"- ✅ {p['texto']}")
+        else:
+            lineas.append(f"- ✖️ Rechazado: {p['texto']}")
+    hallazgos = {h["id"]: Hallazgo(**h) for h in rev["hallazgos"]}
+    for hid, resp in zip(rev.get("slots", []), respuestas):
+        if not resp:
+            continue
+        h = hallazgos[hid]
+        accion = accion_para(h, "sí" if resp == "Sí" else "no")
+        if accion is None:
+            lineas.append(f"- 💬 «{h.columna}»: respondiste {resp}; no hace falta cambiar nada.")
+            continue
+        receta.acciones.append(accion)
+        lineas.append(f"- ✅ «{h.columna}»: respondiste {resp}. {consecuencia(accion, dm.read_csv(raw['path']))}")
+    receta_dict = receta.to_dict()
+    nuevas = [c for a in receta.acciones if a.op == "excluir_columnas" for c in a.args["columnas"]]
+    exclude_value = list(dict.fromkeys([*(exclude or []), *nuevas]))
+    md = "### Cambios acordados con el asistente\n" + ("\n".join(lineas) if lineas else "- (ninguno)")
+    md += f"\n\nSe aplicarán al pulsar **Preparar datos**. Receta: {len(receta.acciones)} acción(es)."
+    return receta_dict, gr.update(value=exclude_value), md
 
 
 def split_distribution(bundle: dm.DataBundle) -> pd.DataFrame:
@@ -761,6 +857,77 @@ def export_results(bundle, result, hp, eval_res, runs):
 # Interfaz
 # ---------------------------------------------------------------------------
 
+BIENVENIDA = (
+    "¡Hola! Soy tu asistente. Conozco de modelos; tú conoces tu negocio. Cuéntame qué quieres lograr "
+    "(por ejemplo: *«quiero saber qué clientes se van a ir»*) o pregúntame lo que quieras sobre tus datos "
+    "y tus resultados, en cualquier pestaña."
+)
+SUGERENCIAS = ["¿Qué hago ahora?", "¿Mis datos están bien?", "Explícame lo que ves"]
+
+
+def _df_de(raw):
+    return dm.read_csv(raw["path"]) if raw and raw.get("kind") == "tabular" else None
+
+
+def chat_enviar(msg, history, raw, target, task, exclude, revision, receta, bundle, result, hp, eval_res,
+                prioridad, pestana):
+    """Una vuelta del chat; si sale una propuesta, se muestra la tarjeta para confirmarla."""
+    msg = (msg or "").strip()
+    if not msg:
+        return (gr.skip(),) * 6
+    df = _df_de(raw)
+    ctx = contexto_sesion(pestana=pestana, raw=raw, df=df, target=target, task=task, exclude=exclude,
+                          revision=revision, receta=receta, bundle=bundle, result=result, hp=hp,
+                          eval_res=eval_res, prioridad=prioridad)
+    r = responder(msg, history or [], ctx, [str(c) for c in df.columns] if df is not None else [])
+    history = [*(history or []), {"role": "user", "content": msg}, {"role": "assistant", "content": r["respuesta"]}]
+    prop = r["propuesta"]
+    if prop is None:
+        return history, "", None, gr.update(), gr.update(visible=False), gr.update(visible=False)
+    pedir_prioridad = prop["tipo"] == "fijar_prioridad"
+    return (
+        history, "", prop,
+        gr.update(value=describir_propuesta(prop)),
+        gr.update(visible=pedir_prioridad, value=prop.get("prioridad")),
+        gr.update(visible=True),
+    )
+
+
+def chat_aplicar(prop, prioridad_elegida, raw, exclude, history):
+    """Aplica la propuesta confirmada a los controles de la pestaña 1 (lo que el usuario ve)."""
+    if not prop:
+        raise gr.Error("No hay ninguna propuesta pendiente")
+    skip = gr.skip()
+    target_u = task_u = exclude_u = prioridad_u = skip
+    reset = (skip, skip, skip)  # revisión / receta / panel del asistente de datos
+    if prop["tipo"] == "elegir_objetivo":
+        df = _df_de(raw)
+        col = prop["columna"]
+        target_u = gr.update(value=col)
+        task_u = gr.update(value=dm.infer_task(df[col]))
+        exclude_u = gr.update(choices=[c for c in df.columns if c != col], value=[c for c in (exclude or []) if c != col])
+        reset = _ocultar_asistente()  # la revisión dependía del objetivo anterior
+        hecho = f"Ahora vas a predecir «{col}». Si quieres, pulsa **🧠 Revisar con el asistente** para revisar los datos con este objetivo."
+    elif prop["tipo"] == "elegir_tarea":
+        task_u = gr.update(value=prop["tarea"])
+        hecho = "Listo, cambié el tipo de tarea."
+    elif prop["tipo"] == "excluir_columnas":
+        exclude_u = gr.update(value=list(dict.fromkeys([*(exclude or []), *prop["columnas"]])))
+        hecho = "Listo: " + ", ".join(f"«{c}»" for c in prop["columnas"]) + " ya no se usará(n). Lo ves en «Columnas a excluir»."
+    else:
+        if prioridad_elegida not in PRIORIDADES:
+            raise gr.Error("Elige qué error es más grave para tu negocio")
+        prioridad_u = {"prioridad": prioridad_elegida, "descripcion": PRIORIDADES[prioridad_elegida]}
+        hecho = f"Anotado: {PRIORIDADES[prioridad_elegida]} Lo tendré en cuenta al recomendar cómo entrenar."
+    history = [*(history or []), {"role": "assistant", "content": "✅ " + hecho}]
+    return (target_u, task_u, exclude_u, prioridad_u, history, None, gr.update(visible=False), *reset)
+
+
+def chat_descartar(history):
+    history = [*(history or []), {"role": "assistant", "content": "De acuerdo, no cambio nada."}]
+    return None, gr.update(visible=False), history
+
+
 INTRO = """
 # AutoML Harness
 Sube CSV/ZIP u otros formatos (xlsx, tsv, json…). El **intake** revisa **todos** los archivos
@@ -781,10 +948,33 @@ def build_demo() -> gr.Blocks:
         eval_state = gr.State(None)
         runs_state = gr.State([])
         intake_state = gr.State(None)
+        revision_state = gr.State(None)
+        receta_state = gr.State(None)
+        chat_prop_state = gr.State(None)
+        prioridad_state = gr.State(None)
+        tab_state = gr.State("1 · Datos")
 
         gr.Markdown(INTRO)
 
-        with gr.Tab("1 · Datos"):
+        with gr.Sidebar(position="right", open=True, width=380, label="Asistente"):
+            gr.Markdown("### 🧠 Asistente")
+            chatbot = gr.Chatbot(value=[{"role": "assistant", "content": BIENVENIDA}], type="messages",
+                                 height=430, show_label=False)
+            chat_in = gr.Textbox(placeholder="Pregunta o cuéntame qué quieres lograr… (Enter envía)", show_label=False,
+                                 lines=1, max_lines=4)
+            chat_send = gr.Button("Enviar", variant="primary")
+            with gr.Row():
+                sug_btns = [gr.Button(s, size="sm") for s in SUGERENCIAS]
+            with gr.Group(visible=False) as prop_box:
+                prop_md = gr.Markdown()
+                prop_prio = gr.Radio([(v, k) for k, v in PRIORIDADES.items()], label="¿Qué error es más grave para ti?",
+                                     visible=False)
+                with gr.Row():
+                    prop_ok = gr.Button("Aplicar", variant="primary")
+                    prop_no = gr.Button("Descartar")
+
+        with gr.Tab("1 · Datos") as tab_datos:
+            tab_datos.select(lambda: "1 · Datos", None, tab_state)
             with gr.Row():
                 with gr.Column(scale=1):
                     source = gr.Radio([SOURCE_BUILTIN, SOURCE_UPLOAD], value=SOURCE_BUILTIN, label="Origen")
@@ -799,6 +989,7 @@ def build_demo() -> gr.Blocks:
                     target = gr.Dropdown(label="Variable a predecir", choices=[], visible=False)
                     task = gr.Radio(TASK_CHOICES, value="classification", label="Tarea")
                     exclude = gr.Dropdown(label="Columnas a excluir (IDs, fugas…)", multiselect=True, visible=False)
+                    asist_btn = gr.Button("🧠 Revisar con el asistente", variant="secondary")
                     with gr.Accordion("Opciones de preprocesamiento", open=False):
                         seed = gr.Number(value=42, precision=0, label="Semilla de la partición")
                         scaling = gr.Radio(["standard", "minmax", "none"], value="standard", label="Escalado numérico")
@@ -807,6 +998,13 @@ def build_demo() -> gr.Blocks:
                         image_size = gr.Slider(8, 64, value=28, step=4, label="Tamaño de imagen (px)")
                     prep_btn = gr.Button("Preparar datos (80 / 10 / 10)", variant="primary")
                 with gr.Column(scale=2):
+                    with gr.Group(visible=False) as asist_panel:
+                        asist_md = gr.Markdown()
+                        asist_props = gr.CheckboxGroup(label="Ajustes que propone el asistente (desmarca los que no quieras)",
+                                                       choices=[], visible=False)
+                        asist_preguntas = [gr.Radio(choices=["Sí", "No"], visible=False) for _ in range(MAX_PREGUNTAS)]
+                        asist_apply = gr.Button("Aceptar cambios", variant="primary")
+                        asist_result = gr.Markdown()
                     data_info = gr.Markdown()
                     preview = gr.Dataframe(label="Vista previa (datos crudos)", visible=False, wrap=True)
                     gallery = gr.Gallery(label="Muestras", columns=6, height=260, visible=False)
@@ -815,7 +1013,8 @@ def build_demo() -> gr.Blocks:
                     with gr.Accordion("Reporte completo de limpieza y preprocesamiento", open=False):
                         report = gr.JSON()
 
-        with gr.Tab("2 · Entrenamiento"):
+        with gr.Tab("2 · Entrenamiento") as tab_entrenamiento:
+            tab_entrenamiento.select(lambda: "2 · Entrenamiento", None, tab_state)
             with gr.Row():
                 with gr.Column(scale=1):
                     lr = gr.Number(value=DEFAULT_HPARAMS["learning_rate"], label="Learning rate")
@@ -843,7 +1042,8 @@ def build_demo() -> gr.Blocks:
                     )
                     train_status = gr.Markdown("Prepara los datos y pulsa **Entrenar**.")
 
-        with gr.Tab("AutoML · búsqueda"):
+        with gr.Tab("AutoML · búsqueda") as tab_automl:
+            tab_automl.select(lambda: "AutoML · búsqueda", None, tab_state)
             gr.Markdown(
                 "Prueba combinaciones aleatorias de learning rate, batch, capas, dropout, L2, BatchNorm y "
                 "scheduler. **Gana la de menor pérdida de Validation**; Test no participa en la elección y se "
@@ -864,7 +1064,8 @@ def build_demo() -> gr.Blocks:
                     search_status = gr.Markdown("Prepara los datos y pulsa **Buscar**.")
                     search_table = gr.Dataframe(pd.DataFrame(columns=busqueda.TRIAL_COLUMNS), label="Intentos (mejor primero)", wrap=True)
 
-        with gr.Tab("3 · Evaluación en Test"):
+        with gr.Tab("3 · Evaluación en Test") as tab_evaluacion:
+            tab_evaluacion.select(lambda: "3 · Evaluación en Test", None, tab_state)
             test_md = gr.Markdown("Las métricas aparecen al terminar el entrenamiento.")
             with gr.Row():
                 test_table = gr.Dataframe(label="Métricas", scale=1)
@@ -879,7 +1080,8 @@ def build_demo() -> gr.Blocks:
                 export_btn = gr.Button("Exportar resultados (JSON + CSV)")
                 export_files = gr.File(label="Resultados", file_count="multiple")
 
-        with gr.Tab("4 · Inferencia"):
+        with gr.Tab("4 · Inferencia") as tab_inferencia:
+            tab_inferencia.select(lambda: "4 · Inferencia", None, tab_state)
             with gr.Row():
                 with gr.Column(scale=1):
                     sample_idx = gr.Number(value=0, precision=0, label="Índice del ejemplo de Test")
@@ -904,7 +1106,8 @@ def build_demo() -> gr.Blocks:
                     own_label = gr.Label(label="Predicción", num_top_classes=5)
                 own_btn = gr.Button("Predecir imagen")
 
-        with gr.Tab("Benchmarks"):
+        with gr.Tab("Benchmarks") as tab_benchmarks:
+            tab_benchmarks.select(lambda: "Benchmarks", None, tab_state)
             gr.Markdown("### Corridas de esta sesión")
             runs_table = gr.Dataframe(pd.DataFrame(columns=RUN_COLUMNS), wrap=True)
             gr.Markdown("### Benchmarks de referencia (`scripts/benchmark.py`)")
@@ -921,19 +1124,30 @@ def build_demo() -> gr.Blocks:
         ]
         improvements = [bn_box, sched_box, clip_num, cw_box, aug_box]
         hp_outputs = [lr, batch, epochs, optim, wd, hidden, dropout, patience, *improvements]
+        asist_reset = [revision_state, receta_state, asist_panel]
         for trigger in (load_btn.click, builtin.change):
             trigger(load_source, [source, builtin, upload], load_outputs).then(
                 apply_preset, [source, builtin], hp_outputs
-            )
+            ).then(_ocultar_asistente, None, asist_reset)
         intake_continue.click(
             continue_intake,
             [intake_state, intake_sheet, intake_edits],
             load_outputs,
+        ).then(_ocultar_asistente, None, asist_reset)
+        target.input(suggest_task, [raw_state, target], [task, exclude]).then(_ocultar_asistente, None, asist_reset)
+        asist_btn.click(
+            revisar_datos,
+            [raw_state, target],
+            [revision_state, asist_md, asist_props, *asist_preguntas, asist_panel, asist_result],
         )
-        target.input(suggest_task, [raw_state, target], [task, exclude])
+        asist_apply.click(
+            aplicar_asistente,
+            [raw_state, revision_state, exclude, asist_props, *asist_preguntas],
+            [receta_state, exclude, asist_result],
+        )
         prep_btn.click(
             prepare_data,
-            [raw_state, target, task, exclude, seed, image_size, max_onehot, scaling, drop_dups],
+            [raw_state, target, task, exclude, seed, image_size, max_onehot, scaling, drop_dups, receta_state],
             [bundle_state, prep_md, report, dist],
         ).then(row_template, bundle_state, own_row)
         eval_inputs = [bundle_state, result_state, hp_state, runs_state]
@@ -958,6 +1172,22 @@ def build_demo() -> gr.Blocks:
             show_sample, [bundle_state, eval_state, sample_idx], sample_outputs
         )
         own_btn.click(predict_upload, [bundle_state, result_state, own_img], own_label)
+        chat_inputs = [chat_in, chatbot, raw_state, target, task, exclude, revision_state, receta_state, bundle_state,
+                       result_state, hp_state, eval_state, prioridad_state, tab_state]
+        chat_outputs = [chatbot, chat_in, chat_prop_state, prop_md, prop_prio, prop_box]
+        chat_send.click(chat_enviar, chat_inputs, chat_outputs)
+        chat_in.submit(chat_enviar, chat_inputs, chat_outputs)
+        for b, texto in zip(sug_btns, SUGERENCIAS):
+            b.click(lambda t=texto: t, None, chat_in).then(chat_enviar, chat_inputs, chat_outputs)
+        prop_ok.click(
+            chat_aplicar,
+            [chat_prop_state, prop_prio, raw_state, exclude, chatbot],
+            [target, task, exclude, prioridad_state, chatbot, chat_prop_state, prop_box, *asist_reset],
+        )
+        prop_no.click(chat_descartar, chatbot, [chat_prop_state, prop_box, chatbot])
+        # Al cambiar de dataset, la prioridad y cualquier propuesta pendiente dejan de valer.
+        for trigger in (load_btn.click, builtin.change):
+            trigger(lambda: (None, None, gr.update(visible=False)), None, [prioridad_state, chat_prop_state, prop_box])
         demo.load(load_source, [source, builtin, upload], load_outputs).then(
             apply_preset, [source, builtin], hp_outputs
         )

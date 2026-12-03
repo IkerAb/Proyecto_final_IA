@@ -16,6 +16,8 @@ Validation.
 | UI, métricas, Docker y benchmarks | `app.py`, `metrics.py`, `presets.py`, `scripts/benchmark.py`, `Dockerfile` | Integrante 3 | ✅ listo + pruebas |
 | Búsqueda de hiperparámetros (AutoML) | `busqueda.py`, `scripts/busqueda_hparams.py` | — | ✅ listo + pruebas |
 | Intake (revisión LLM local) | `intake/` | compartido (no toca `prepare_*`) | ✅ CSV/ZIP y otros; Qwen/Ollama o mock |
+| Asistente de datos (fase 1) | `asistente/` | — | perfil, propuestas y preguntas de negocio con confirmación |
+| Chat del asistente (fase 2) | `asistente/chat.py` | — | panel lateral en todas las pestañas, propuestas con confirmación |
 
 **Coordinación:** `intake/` se cablea solo desde `app.py`. No modifica `data_manager.prepare_*` ni la
 unificación de pesos de clase. Revisad `intake/context.json` como equipo.
@@ -60,20 +62,54 @@ Las pruebas también corren en GitHub Actions (`.github/workflows/pruebas.yml`) 
 
 ```
 upload ─► intake/ (revisa TODO: csv/zip/xlsx/…) ─► data_manager ─► trainer_engine ─► app
-          (Ollama qwen2.5:1.5b o mock)              (Integrante 1)   (Integrante 2)
+          (Ollama qwen2.5:7b o mock)                (Integrante 1)   (Integrante 2)
 ```
 
 ### 0. Intake (`intake/`)
 
 Revisa **todos** los uploads (incluidos CSV/ZIP nativos). Traduce formatos no nativos; propone
 ediciones de un catálogo fijo y solo las aplica tras confirmación en la UI. LLM local vía Ollama
-(`qwen2.5:1.5b`); `INTAKE_LLM_PROVIDER=mock` en CI/Docker.
+(`qwen2.5:7b`); `INTAKE_LLM_PROVIDER=mock` en CI/Docker.
 
 ```bash
-ollama pull qwen2.5:1.5b   # opcional
+ollama pull qwen2.5:7b   # opcional
 export INTAKE_LLM_PROVIDER=ollama   # o mock
 python app.py
 ```
+
+### 0b. Asistente de datos (`asistente/`, fase 1)
+
+El LLM actúa como **experto en modelos** para un usuario que solo conoce su negocio. En la
+pestaña 1, tras elegir la variable a predecir, **🧠 Revisar con el asistente**:
+
+1. `perfil.py` calcula (con código) un perfil del archivo y los **hallazgos**: identificadores,
+   columnas constantes o muy vacías, códigos tipo «0 = no se registró», escalas con orden
+   (bajo < medio < alto), valores extremos y **posibles fugas** (una columna que por sí sola
+   acierta el objetivo). Cada hallazgo es *técnico* (decide el asistente) o *de negocio* (solo el
+   usuario sabe la respuesta).
+2. `decision.py` le pasa perfil + hallazgos a Qwen, que elige para cada uno una opción **de las
+   permitidas** y la explica en lenguaje llano. El código rechaza opciones inventadas y descarta
+   explicaciones con números que no salen del perfil; lo que falte lo completan las reglas, así que
+   funciona igual sin Ollama. Las fugas se preguntan siempre.
+3. El usuario confirma los ajustes técnicos y responde las preguntas de negocio («¿conoces este
+   dato antes del resultado?»). Lo que el asistente decidió no preguntar se muestra como opcional.
+4. `acciones.py` convierte lo aceptado en una **receta** (`excluir_columnas`, `orden_categorias`,
+   `recortar_atipicos`, `marcar_como_nulo`) que se traduce a opciones de `prepare_tabular`. El
+   asistente elige *estrategias*, nunca valores: medianas y percentiles se siguen ajustando solo con
+   Train. La receta queda en el reporte (`receta_asistente`).
+
+Usa la misma configuración que el intake (`intake/context.json`, `INTAKE_LLM_PROVIDER`).
+
+**Chat (fase 2, `chat.py`).** Panel lateral visible en todas las pestañas. El código arma el
+*contexto de la sesión* (dataset, objetivo, revisión, receta, partición, entrenamiento, métricas,
+pestaña actual y el **siguiente paso**) y Qwen responde solo con eso. Cada mensaje hace dos
+llamadas: una para responder y otra corta, con opciones cerradas, para detectar si sale un cambio
+(`elegir_objetivo`, `elegir_tarea`, `excluir_columnas`, `fijar_prioridad`). Una segunda pasada
+exige los datos de ese cambio con las columnas reales como `enum`. El código además exige que la
+columna se haya nombrado en la conversación. El cambio aparece como tarjeta **Aplicar / Descartar** y
+al aplicarse se refleja en los controles de la pestaña 1. Qué error pesa más (`fijar_prioridad`) lo
+sugiere Qwen y aparece preseleccionado en la tarjeta, pero lo confirma el usuario: con `qwen2.5:7b`
+la dirección se acierta 7 de 8 veces (con el modelo anterior, `qwen2.5:1.5b`, 4 de 8).
 
 ### 1. Data Manager (`data_manager.py`)
 
@@ -179,6 +215,7 @@ estudiantes/equipo_automl/
 ├── trainer_engine.py       # motor PyTorch (Integrante 2)
 ├── metrics.py, presets.py  # métricas y presets (Integrante 3)
 ├── busqueda.py             # búsqueda aleatoria de hiperparámetros (AutoML)
+├── asistente/              # asistente de datos con LLM (perfil, decisiones, receta)
 ├── datasets/               # Iris, Wine Quality, MNIST subset
 ├── scripts/                # prepare_datasets.py, benchmark.py, busqueda_hparams.py, probar_motor.py
 ├── tests/                  # pytest + doble de prueba del motor
