@@ -236,15 +236,10 @@ def test_app_passes_improvements_and_shows_them(app_module):
     assert runs[-1]["mejoras"].split() == ["BN", "sched", "clip", "pesos"]
 
 
-def test_app_predict_own_row_and_export(app_module):
+def test_app_export_results(app_module):
+    # La predicción con valores propios ahora vive en uso_red (ver tests/test_uso_red_ui.py).
     app = app_module
     bundle, result, hp, eval_res, runs = _trained(app)
-    template = app.row_template(bundle)["value"]
-    md, label = app.predict_row(bundle, result, template)
-    assert "Predicción" in md and label["visible"]
-    blank = template.copy().astype(object)
-    blank.iloc[0, 0] = ""  # celda vacía → se imputa con la mediana de Train
-    assert "Predicción" in app.predict_row(bundle, result, blank)[0]
     json_path, csv_path = app.export_results(bundle, result, hp, eval_res, runs)
     assert "accuracy" in pd.read_json(json_path, typ="series")["test"]
     assert len(pd.read_csv(csv_path)) == 1
