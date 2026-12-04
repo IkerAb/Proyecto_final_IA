@@ -1,7 +1,8 @@
 """AutoML Harness — interfaz Gradio (Integrante 3).
 
 Flujo: 1) Datos → 2) Entrenamiento (curvas en vivo) o AutoML (búsqueda de hiperparámetros) →
-3) Evaluación en Test → 4) Inferencia, más una pestaña de Benchmarks con el historial de corridas.
+3) Evaluación en Test → 4) Inferencia (ejemplos de Test y uso del modelo, ver ``uso_red/``), más una
+pestaña de Benchmarks con el historial de corridas.
 
     python app.py          # http://127.0.0.1:7860
 """
@@ -28,6 +29,7 @@ import busqueda
 import data_manager as dm
 import metrics
 from presets import DEFAULT_HPARAMS, PRESETS, load_engine, parse_hidden_layers
+from uso_red import ui as uso_red_ui
 
 ROOT = Path(__file__).resolve().parent
 CHECKPOINT_DIR = ROOT / "checkpoints"
@@ -480,52 +482,6 @@ def random_index(bundle):
     return int(np.random.default_rng().integers(len(bundle.y_test)))
 
 
-def predict_upload(bundle, result, image):
-    if bundle is None or result is None:
-        raise gr.Error("Entrena un modelo primero")
-    if bundle.kind != "image":
-        raise gr.Error("La predicción con imagen propia solo aplica a datasets de imágenes")
-    if image is None:
-        raise gr.Error("Sube una imagen")
-    pre = bundle.preprocessor
-    x = dm.load_images([Path(image)], pre.image_size, pre.mode)
-    probs = engine().predict(result.model, pre.transform(x), bundle.task)[0]
-    return {c: float(p) for c, p in zip(bundle.class_names, probs)}
-
-
-def row_template(bundle) -> Any:
-    """Primera fila cruda de Test (sin el objetivo), editable para predecir valores propios."""
-    if bundle is None or bundle.kind != "tabular":
-        return gr.update(value=None, visible=False)
-    cols = bundle.preprocessor.input_columns
-    return gr.update(value=bundle.raw_test[cols].iloc[[0]].reset_index(drop=True), visible=True)
-
-
-def predict_row(bundle, result, row):
-    """Predice una fila escrita a mano con el mismo preprocesador ajustado en Train."""
-    if bundle is None or result is None:
-        raise gr.Error("Entrena un modelo primero")
-    if bundle.kind != "tabular":
-        raise gr.Error("La predicción con fila propia solo aplica a datasets tabulares")
-    if row is None or len(row) == 0:
-        raise gr.Error("Escribe al menos una fila")
-    df = pd.DataFrame(row).copy()
-    for col in bundle.preprocessor.input_columns:
-        if col in df.columns and pd.api.types.is_numeric_dtype(bundle.raw_test[col]):
-            df[col] = pd.to_numeric(df[col], errors="coerce")  # vacío o texto → nulo → imputación de Train
-    try:
-        X = bundle.preprocessor.transform(df)
-    except (ValueError, KeyError) as exc:
-        raise gr.Error(str(exc)) from exc
-    out = engine().predict(result.model, X, bundle.task)
-    if bundle.task == "classification":
-        probs = out[0]
-        pred = bundle.class_names[int(probs.argmax())]
-        return f"Predicción: **{pred}**", gr.update(value={c: float(p) for c, p in zip(bundle.class_names, probs)}, visible=True)
-    value = float(bundle.inverse_target(out)[0, 0])
-    return f"Predicción de **{bundle.target}**: **{value:.3f}**", gr.update(visible=False)
-
-
 def export_results(bundle, result, hp, eval_res, runs):
     """Empaqueta hiperparámetros, curva, métricas de Test y corridas en un JSON y un CSV."""
     if bundle is None or result is None or eval_res is None:
@@ -683,18 +639,7 @@ def build_demo() -> gr.Blocks:
                 with gr.Column(scale=1):
                     sample_md = gr.Markdown()
                     sample_label = gr.Label(label="Probabilidades", num_top_classes=5, visible=False)
-            with gr.Accordion("Probar con valores propios (datasets tabulares)", open=False):
-                gr.Markdown("Edita la fila (valores crudos, como en el CSV). Una celda vacía se imputa con lo aprendido en Train.")
-                own_row = gr.Dataframe(label="Fila a predecir", interactive=True, visible=False, wrap=True)
-                with gr.Row():
-                    row_btn = gr.Button("Predecir fila")
-                    row_md = gr.Markdown()
-                row_label = gr.Label(label="Probabilidades", num_top_classes=5, visible=False)
-            with gr.Accordion("Probar con una imagen propia (datasets de imágenes)", open=False):
-                with gr.Row():
-                    own_img = gr.Image(type="filepath", label="Imagen", height=220)
-                    own_label = gr.Label(label="Predicción", num_top_classes=5)
-                own_btn = gr.Button("Predecir imagen")
+            uso_red_ui.construir(bundle_state, result_state, engine)
 
         with gr.Tab("Benchmarks"):
             gr.Markdown("### Corridas de esta sesión")
@@ -719,7 +664,7 @@ def build_demo() -> gr.Blocks:
             prepare_data,
             [raw_state, target, task, exclude, seed, image_size, max_onehot, scaling, drop_dups],
             [bundle_state, prep_md, report, dist],
-        ).then(row_template, bundle_state, own_row)
+        )
         eval_inputs = [bundle_state, result_state, hp_state, runs_state]
         eval_outputs = [eval_state, test_md, test_table, confusion, per_class, scatter, ckpt_file, runs_state, runs_table]
         train_btn.click(
@@ -735,13 +680,11 @@ def build_demo() -> gr.Blocks:
         ).then(evaluate, eval_inputs, eval_outputs)
         search_stop.click(stop_training, None, None)
         export_btn.click(export_results, [bundle_state, result_state, hp_state, eval_state, runs_state], export_files)
-        row_btn.click(predict_row, [bundle_state, result_state, own_row], [row_md, row_label])
         sample_outputs = [sample_img, sample_row, sample_md, sample_label]
         show_btn.click(show_sample, [bundle_state, eval_state, sample_idx], sample_outputs)
         rand_btn.click(random_index, bundle_state, sample_idx).then(
             show_sample, [bundle_state, eval_state, sample_idx], sample_outputs
         )
-        own_btn.click(predict_upload, [bundle_state, result_state, own_img], own_label)
         demo.load(load_source, [source, builtin, upload], load_outputs).then(
             apply_preset, [source, builtin], hp_outputs
         )
