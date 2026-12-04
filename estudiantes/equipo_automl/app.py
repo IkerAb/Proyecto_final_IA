@@ -148,9 +148,8 @@ def prepare_data(raw, target, task, exclude, seed, image_size, max_onehot, scali
         f"- Sin data leakage: particiones disjuntas ✅ · estadísticos ajustados solo con las "
         f"{leak['filas_usadas_para_ajustar']} filas de Train ✅"
     )
-    balance = bundle.report.get("balance", {})
-    if balance.get("desbalanceado"):
-        md += f"\n- ⚠️ Clases desbalanceadas: {balance['aviso']}"
+    for aviso in bundle.report.get("avisos", []):
+        md += f"\n- ⚠️ {aviso}"
     return bundle, md, bundle.report, split_distribution(bundle)
 
 

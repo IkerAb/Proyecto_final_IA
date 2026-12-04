@@ -30,7 +30,8 @@ Mejoras opcionales (apagadas por defecto, así que el comportamiento base no cam
 * ``batch_norm``: BatchNorm después de cada capa lineal/convolucional; estabiliza y acelera.
 * ``lr_scheduler="plateau"``: divide el learning rate entre 2 cuando ``val_loss`` se estanca.
 * ``grad_clip``: recorta la norma del gradiente antes de ``optimizer.step()``.
-* ``class_weights``: pesa la pérdida por clase (inverso de la frecuencia en **Train**).
+* ``class_weights``: pesa la pérdida con ``bundle.class_weights`` (inverso de la frecuencia en
+  **Train**, calculado por el Data Manager).
 * ``augment``: desplazamientos y rotaciones pequeñas de las imágenes de Train en cada época.
 
 Formato del checkpoint (``torch.save`` de un dict)::
@@ -244,15 +245,6 @@ def _optimizer(model: nn.Module, config: TrainConfig) -> torch.optim.Optimizer:
     raise ValueError("optimizer debe ser 'adam' o 'sgd'")
 
 
-def _class_weights(y_train: np.ndarray, n_classes: int) -> Tensor:
-    """Peso ``n / (k * n_c)`` por clase, calculado solo con Train. Una clase ausente pesa 0."""
-    counts = np.bincount(np.asarray(y_train, dtype=np.int64).ravel(), minlength=n_classes).astype(np.float64)
-    present = counts > 0
-    weights = np.zeros(n_classes, dtype=np.float64)
-    weights[present] = counts.sum() / (present.sum() * counts[present])
-    return torch.as_tensor(weights, dtype=torch.float32)
-
-
 def _criterion(task: str, weight: Tensor | None = None) -> nn.Module:
     if task == "classification":
         return nn.CrossEntropyLoss(weight=weight)
@@ -395,7 +387,8 @@ def train(
     loaders = bundle.dataloaders(config.batch_size, seed=config.seed)
     weight = None
     if config.class_weights and bundle.task == "classification":
-        weight = _class_weights(bundle.y_train, bundle.n_outputs).to(device)
+        # Los pesos los calcula el Data Manager solo con Train; el motor no los recalcula.
+        weight = torch.as_tensor(bundle.class_weights, dtype=torch.float32).to(device)
     criterion = _criterion(bundle.task, weight)
     optimizer = _optimizer(model, config)
     scheduler = None
