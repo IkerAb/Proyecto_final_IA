@@ -36,6 +36,7 @@ from intake import run_intake
 from intake.context_loader import get_context
 from intake.lectura import TEXT_SUFFIXES
 from presets import DEFAULT_HPARAMS, PRESETS, load_engine, parse_hidden_layers
+from asistente import preguntas_ui
 from uso_red import ui as uso_red_ui
 
 ROOT = Path(__file__).resolve().parent
@@ -1051,7 +1052,7 @@ def build_demo() -> gr.Blocks:
                 with gr.Column(scale=1):
                     sample_md = gr.Markdown()
                     sample_label = gr.Label(label="Probabilidades", num_top_classes=5, visible=False)
-            uso_red_ui.construir(bundle_state, result_state, engine)
+            uso_red_ui.construir(bundle_state, result_state, engine, extra=preguntas_ui.construir)
 
         with gr.Tab("Benchmarks") as tab_benchmarks:
             tab_benchmarks.select(lambda: "Benchmarks", None, tab_state)

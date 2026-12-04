@@ -214,8 +214,17 @@ def _mostrar(pred: Prediccion) -> tuple[str, Any]:
     return pred.resumen(), gr.update(value=probs, visible=probs is not None)
 
 
-def construir(bundle_state: gr.State, result_state: gr.State, engine: Callable[[], Any] | None = None) -> gr.State:
-    """Crea la sección dentro del ``gr.Tab`` abierto y conecta sus eventos. Devuelve el estado del predictor."""
+def construir(
+    bundle_state: gr.State,
+    result_state: gr.State,
+    engine: Callable[[], Any] | None = None,
+    extra: Callable[[gr.State], Any] | None = None,
+) -> gr.State:
+    """Crea la sección dentro del ``gr.Tab`` abierto y conecta sus eventos. Devuelve el estado del predictor.
+
+    ``extra(predictor_state)`` añade componentes justo después de la ficha (lo usa la rama del LLM para
+    la caja de preguntas). Si devuelve ``(fn, entradas, salidas)``, se llama al cargar cada modelo.
+    """
     motor = engine or (lambda: None)
     predictor_state = gr.State(None)
 
@@ -228,6 +237,7 @@ def construir(bundle_state: gr.State, result_state: gr.State, engine: Callable[[
         with gr.Column(scale=1):
             subir = gr.File(label="…o abre un modelo exportado (.zip o .pt)", file_types=[".zip", ".pt"], height=150)
     ficha_md = gr.Markdown(describir(None))
+    gancho = extra(predictor_state) if extra else None
 
     gr.Markdown("### Una predicción")
     with gr.Row():
@@ -306,8 +316,13 @@ def construir(bundle_state: gr.State, result_state: gr.State, engine: Callable[[
         oculto = gr.update(value=None, visible=False)
         return predictor, describir(predictor), "", oculto, "", oculto, oculto
 
-    sesion_btn.click(lambda b, r: _cargar(_a_gradio(usar_sesion, b, r, motor())), [bundle_state, result_state], cargado)
-    subir.upload(lambda f: _cargar(_a_gradio(Predictor.desde_paquete, f, None, motor())), subir, cargado)
+    eventos = [
+        sesion_btn.click(lambda b, r: _cargar(_a_gradio(usar_sesion, b, r, motor())), [bundle_state, result_state], cargado),
+        subir.upload(lambda f: _cargar(_a_gradio(Predictor.desde_paquete, f, None, motor())), subir, cargado),
+    ]
+    if gancho:
+        for evento in eventos:
+            evento.then(*gancho)
     exportar_btn.click(lambda b, r: str(_a_gradio(exportar_sesion, b, r, motor())), [bundle_state, result_state], paquete_file)
     lote_btn.click(
         lambda p, f: (lambda md, vista, ruta: (md, vista, str(ruta)))(*_a_gradio(predecir_archivo, p, f)),
