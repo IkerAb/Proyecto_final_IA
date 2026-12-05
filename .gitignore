@@ -6,6 +6,7 @@ __pycache__/
 .DS_Store
 .gradio/
 .claude/
+.agents/
 
 # Pesos y checkpoints generados al entrenar
 *.pt

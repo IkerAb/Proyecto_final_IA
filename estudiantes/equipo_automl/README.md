@@ -12,12 +12,12 @@ Validation.
 | Módulo | Archivo | Responsable | Estado |
 |---|---|---|---|
 | Data Pipeline & Preprocessing | `data_manager.py` | Integrante 1 | ✅ listo + pruebas |
-| Core Engine & Backprop | `trainer_engine.py` | Integrante 2 | listo: MLP, CNN, early stopping y checkpoint |
+| Core Engine & Backprop | `trainer_engine.py` | Integrante 2 | ✅ listo: MLP, CNN, early stopping y checkpoint |
 | UI, métricas, Docker y benchmarks | `app.py`, `metrics.py`, `presets.py`, `scripts/benchmark.py`, `Dockerfile` | Integrante 3 | ✅ listo + pruebas |
-| Búsqueda de hiperparámetros (AutoML) | `busqueda.py`, `scripts/busqueda_hparams.py` | — | ✅ listo + pruebas |
-| Intake (revisión LLM local) | `intake/` | compartido (no toca `prepare_*`) | ✅ CSV/ZIP y otros; Qwen/Ollama o mock |
-| Asistente de datos (fase 1) | `asistente/` | — | perfil, propuestas y preguntas de negocio con confirmación |
-| Chat del asistente (fase 2) | `asistente/chat.py` | — | panel lateral en todas las pestañas, propuestas con confirmación |
+| Auto-Train y búsqueda de hiperparámetros | `busqueda.py`, `scripts/auto_tune.py`, `scripts/busqueda_hparams.py`, `scripts/benchmark_automl.py` | Integrante 2 / compartido | ✅ listo: Successive Halving, espacio adaptativo y prioridad |
+| Intake (revisión LLM local) | `intake/` | compartido (no toca `prepare_*`) | ✅ CSV/ZIP/texto/xlsx; Polars + Qwen/Ollama o mock |
+| Asistente de datos y preguntas | `asistente/` (`perfil.py`, `chat.py`, `preguntas_red.py`) | compartido | ✅ perfil, recetas, chat lateral y preguntas a la red |
+| Uso del modelo entrenado | `uso_red/` (`paquete.py`, `predictor.py`, `ui.py`) | compartido | ✅ paquete `.zip`, predicción con avisos y "¿qué pasaría si?" |
 
 **Coordinación:** `intake/` se cablea solo desde `app.py`. No modifica `data_manager.prepare_*` ni la
 unificación de pesos de clase. Revisad `intake/context.json` como equipo.
@@ -53,6 +53,7 @@ python app.py                    # http://127.0.0.1:7860
 python -m pytest                 # pruebas
 python scripts/benchmark.py --seeds 1 2 3          # benchmarks: media ± desviación en 3 semillas
 python scripts/busqueda_hparams.py --dataset Iris   # búsqueda aleatoria de hiperparámetros
+python scripts/benchmark_automl.py --datasets wine,car,dropout,air --seeds 42  # fixed vs random vs halving
 ```
 
 Las pruebas también corren en GitHub Actions (`.github/workflows/pruebas.yml`) en cada push a
@@ -186,21 +187,21 @@ Comparación en Test con 3 semillas (partición + inicialización):
 
 Por eso solo el preset de MNIST las activa.
 
-### 2b. AutoML: búsqueda de hiperparámetros (`busqueda.py`)
+### 2b. AutoML: Auto-Train y búsqueda de hiperparámetros (`busqueda.py`)
 
-Búsqueda aleatoria sobre learning rate (escala log), batch, capas, dropout, L2, BatchNorm y
-scheduler. Cada intento entrena con Early Stopping y se califica con su **mejor pérdida de
-Validation**; gana la menor. **Test no participa en la elección**: se evalúa una sola vez con el
-ganador, igual que en un entrenamiento manual.
+- **Auto-Train unificado (`auto_train`, modo por defecto en la pestaña *AutoML · búsqueda*)**:
+  - `recommend_search_strategy` elige criterio y pesos mirando solo Train y la prioridad del chat (`val_recall_macro` + `class_weights` para `no_perder_casos`; `val_precision_macro` para `no_falsas_alarmas`; `val_f1_macro` con desbalance o al comparar `class_weights`; `val_loss` en regresión o clasificación balanceada).
+  - `build_search_space` adapta `hidden_layers` y fija `batch_size` según el tamaño y tipo de dataset (`16/32/64/128`), explorando `learning_rate`, `hidden_layers`, `dropout`, `weight_decay`, `batch_norm`, `lr_scheduler`, `grad_clip` y (si aplica) `class_weights`.
+  - `successive_halving` corre tamizado multi-ronda con el baseline garantizado como candidato #1, descarta rápido los peores en Validation, reentrena al ganador con más épocas y entrega automáticamente el modelo listo a `uso_red/`.
+- **Búsqueda aleatoria clásica (`random_search`)** y **análisis de sensibilidad (`analyze_trials`)** también disponibles; `scripts/benchmark_automl.py` compara `fixed` vs `random` vs `halving` midiendo calidad en Test, épocas totales y segundos de CPU. **Test nunca participa en la elección**: se evalúa una sola vez con el ganador.
 
-### 3. UI, métricas y benchmarks
+### 3. UI, métricas, uso de la red y benchmarks
 
 - **Pestañas**: 1 Datos (vista previa, objetivo, tarea, columnas a excluir, opciones de
-  preprocesamiento, reporte y los `avisos` del Data Manager) → 2 Entrenamiento (hiperparámetros,
-  mejoras opcionales, curva Train vs Val en vivo) → AutoML (búsqueda con tabla de intentos en
-  vivo; el ganador se carga en la pestaña 2) → 3 Evaluación en Test (métricas, matriz de confusión,
+  preprocesamiento, asistente de datos, reporte y `avisos`) → 2 Entrenamiento (hiperparámetros,
+  mejoras opcionales, curva Train vs Val en vivo) → AutoML (Auto-Train con poda multi-ronda o búsqueda aleatoria; el ganador se carga en la pestaña 2) → 3 Evaluación en Test (métricas, matriz de confusión,
   métricas por clase o predicho vs real, descarga del `.pt`, exportación JSON + CSV) →
-  4 Inferencia (ejemplos de Test, fila tabular escrita a mano e imagen propia) → Benchmarks
+  4 Inferencia (ejemplos de Test + **Usar el modelo** de `uso_red/`: sincronización automática al terminar de entrenar, exportar/abrir `.zip`, formulario con rangos de Train, predicción por CSV, *¿Qué pasaría si?* y *Pregúntale a tu modelo* en lenguaje natural) → Benchmarks
   (historial de corridas de la sesión y benchmarks de referencia).
 - **Métricas** (`metrics.py`, NumPy puro): accuracy, precisión/recall/F1 macro y por clase,
   matriz de confusión, AUC ROC macro uno-contra-resto y accuracy top-3 (con 5 clases o más);
@@ -236,13 +237,15 @@ estudiantes/equipo_automl/
 ├── data_manager.py         # pipeline de datos (Integrante 1)
 ├── trainer_engine.py       # motor PyTorch (Integrante 2)
 ├── metrics.py, presets.py  # métricas y presets (Integrante 3)
-├── busqueda.py             # búsqueda aleatoria de hiperparámetros (AutoML)
-├── asistente/              # asistente de datos con LLM (perfil, decisiones, receta)
-├── datasets/               # Iris, Wine Quality, MNIST subset
-├── scripts/                # prepare_datasets.py, benchmark.py, busqueda_hparams.py, probar_motor.py
+├── busqueda.py             # Auto-Train (Successive Halving + random search + sensibilidad)
+├── intake/                 # revisión de uploads y lectura Polars + Qwen/mock
+├── asistente/              # perfil de datos, chat lateral y preguntas en lenguaje natural
+├── uso_red/                # paquete .zip, Predictor con avisos y "¿qué pasaría si?"
+├── datasets/               # Iris, Wine Quality, MNIST subset y CSV de banco custom
+├── scripts/                # prepare_datasets.py, benchmark.py, benchmark_automl.py, auto_tune.py, etc.
 ├── tests/                  # pytest + doble de prueba del motor
 ├── checkpoints/            # .pt generados (ignorados por git)
-├── resultados/             # benchmarks.json / benchmarks.md
+├── resultados/             # benchmarks.json / benchmarks.md / benchmark_automl.md
 ├── Dockerfile, docker-compose.yml
 └── requirements.txt, requirements-dev.txt
 ```
