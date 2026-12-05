@@ -86,19 +86,12 @@ def ollama_healthy(host: str | None = None, timeout: float = 1.5) -> bool:
 def propose_decision(summary: dict[str, Any], heuristic: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Devuelve (decision_dict, llm_meta). Si Ollama falla o provider=mock, usa heurística."""
     provider = resolve_provider()
-    if provider == "mock" or (provider == "ollama" and not ollama_healthy()):
-        decision = dict(heuristic)
-        meta = {
-            "used": provider == "mock" or True,
-            "provider": "mock",
-            "calls": 0 if provider == "mock" else 0,
-            "fallback": provider == "ollama",
-        }
-        # Mark used when we intentionally use mock
-        meta["used"] = False if provider == "ollama" and meta["fallback"] else (provider == "mock")
-        meta["provider"] = "mock"
-        meta["calls"] = 0
-        return _sanitize_decision(decision, summary), meta
+    if provider == "mock":
+        meta = {"used": True, "provider": "mock", "calls": 0, "fallback": False}
+        return _sanitize_decision(dict(heuristic), summary), meta
+    if provider == "ollama" and not ollama_healthy():
+        meta = {"used": False, "provider": "mock", "calls": 0, "fallback": True}
+        return _sanitize_decision(dict(heuristic), summary), meta
 
     if provider != "ollama":
         raise ValueError(f"provider desconocido: {provider} (usa ollama|mock)")

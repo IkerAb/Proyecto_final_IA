@@ -101,9 +101,9 @@ def run_intake(
             )
         answers["receta_lectura"] = json.dumps(read_edit.args, ensure_ascii=False)
 
-    summary, heuristic = _build_heuristic(path, family, tabla=tabla)
-    # Incorpora respuestas ya dadas al heuristic (p. ej. sheet)
-    if "sheet" in answers:
+    summary, heuristic = _build_heuristic(path, family, tabla=tabla, selected_sheet=answers.get("sheet"))
+    # Incorpora respuestas ya dadas al heuristic (p. ej. sheet para familias no xlsx o compatibilidad)
+    if "sheet" in answers and family != "xlsx":
         heuristic = _inject_sheet_answer(heuristic, answers["sheet"])
 
     # Respuestas estructurales → confirman ops del catálogo
@@ -473,7 +473,7 @@ def _inject_label_source(heuristic: dict[str, Any], label_source: str) -> dict[s
 
 
 def _build_heuristic(
-    path: Path, family: str, *, tabla: pl.DataFrame | None = None
+    path: Path, family: str, *, tabla: pl.DataFrame | None = None, selected_sheet: str | None = None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     questions: list[dict[str, Any]] = []
     edits: list[dict[str, Any]] = []
@@ -491,7 +491,24 @@ def _build_heuristic(
 
     if family == "xlsx":
         sheets = convert.list_xlsx_sheets(path)
-        if len(sheets) > 1:
+        if len(sheets) == 1 or (selected_sheet and selected_sheet in sheets):
+            sheet = selected_sheet if (selected_sheet and selected_sheet in sheets) else sheets[0]
+            preview_txt = f"Usar hoja {sheet}" if len(sheets) > 1 else f"Única hoja: {sheet}"
+            edits.append(
+                {
+                    "id": "sheet",
+                    "op": "select_sheet",
+                    "args": {"sheet": sheet},
+                    "preview": preview_txt,
+                    "requires_confirm": False,
+                }
+            )
+            df = convert.peek_dataframe(path, "xlsx", sheet=sheet, n=sample_n)
+            columns, sample_rows, warnings, suggested_target, suggested_exclude, more_edits = _table_signals(
+                df, candidates
+            )
+            edits.extend(more_edits)
+        else:
             questions.append(
                 {
                     "id": "sheet",
@@ -509,22 +526,6 @@ def _build_heuristic(
                     "requires_confirm": True,
                 }
             )
-        else:
-            sheet = sheets[0]
-            edits.append(
-                {
-                    "id": "sheet",
-                    "op": "select_sheet",
-                    "args": {"sheet": sheet},
-                    "preview": f"Única hoja: {sheet}",
-                    "requires_confirm": False,
-                }
-            )
-            df = convert.peek_dataframe(path, "xlsx", sheet=sheet, n=sample_n)
-            columns, sample_rows, warnings, suggested_target, suggested_exclude, more_edits = _table_signals(
-                df, candidates
-            )
-            edits.extend(more_edits)
 
     elif family in _RECIPE_FAMILIES and tabla is not None:
         columns, sample_rows, warnings, suggested_target, suggested_exclude, more_edits = _table_signals(

@@ -194,6 +194,10 @@ def contexto_sesion(
                 k: (list(v) if isinstance(v, tuple) else v) for k, v in hp.items()
                 if k in {"learning_rate", "batch_size", "epochs", "hidden_layers", "dropout", "weight_decay", "patience"}
             }
+            if hp.get("origen"):
+                ctx["entrenamiento"]["origen"] = hp["origen"]
+            if hp.get("criterio"):
+                ctx["entrenamiento"]["criterio"] = hp["criterio"]
     if eval_res:
         name, value = eval_res.get("headline", ("", None))
         test: dict[str, Any] = {"metrica_principal": name, "valor": round(float(value), 4) if value is not None else None,

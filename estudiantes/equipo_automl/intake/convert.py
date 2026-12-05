@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import gzip
 import json
 import shutil
@@ -92,8 +93,20 @@ def _zip_tiene_imagenes(path: Path) -> bool:
         return False
 
 
+_TEMP_DIRS: list[Path] = []
+
+
+def _cleanup_temp_dirs() -> None:
+    for d in _TEMP_DIRS:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+atexit.register(_cleanup_temp_dirs)
+
+
 def workdir() -> Path:
     root = Path(tempfile.mkdtemp(prefix="automl_intake_"))
+    _TEMP_DIRS.append(root)
     return root
 
 
@@ -379,6 +392,24 @@ def _flatten_once(df: pl.DataFrame) -> pl.DataFrame:
     return pl.from_dicts(records, infer_schema_length=None, strict=False)
 
 
+def _extract_tar_safe(source: Path, staging: Path) -> None:
+    import tarfile
+
+    root = staging.resolve()
+    with tarfile.open(source, "r:*") as tar:
+        members = tar.getmembers()
+        for member in members:
+            if member.issym() or member.islnk() or member.isdev():
+                raise ValueError(f"Ruta no permitida dentro del archivo tar: {member.name}")
+            target = (staging / member.name).resolve()
+            if not target.is_relative_to(root):
+                raise ValueError(f"Ruta no permitida dentro del archivo tar: {member.name}")
+        try:
+            tar.extractall(staging, filter="data")
+        except TypeError:
+            tar.extractall(staging, members=members)
+
+
 def _pack_images(source: Path, dest_zip: Path, *, label_source: str) -> None:
     source = Path(source)
     staging = dest_zip.parent / f"_img_{dest_zip.stem}"
@@ -387,10 +418,7 @@ def _pack_images(source: Path, dest_zip: Path, *, label_source: str) -> None:
     staging.mkdir(parents=True)
 
     if source.is_file() and (source.suffix.lower() in {".tar"} or source.name.endswith(".tar.gz") or source.suffix.lower() == ".tgz"):
-        import tarfile
-
-        with tarfile.open(source, "r:*") as tar:
-            tar.extractall(staging)
+        _extract_tar_safe(source, staging)
         root = staging
     elif source.is_dir():
         root = source

@@ -1,0 +1,638 @@
+{
+  "config": {
+    "datasets": [
+      "wine",
+      "car",
+      "dropout",
+      "air",
+      "adult"
+    ],
+    "seeds": [
+      42
+    ],
+    "n_trials": 9,
+    "search_epochs": 18,
+    "final_epochs": 45,
+    "include_optimizer": true,
+    "include_grad_clip": true
+  },
+  "summary": {
+    "fixed": {
+      "mean_composite": 0.7504,
+      "total_epochs": 164,
+      "total_seconds": 143.59
+    },
+    "random": {
+      "mean_composite": 0.7412,
+      "total_epochs": 898,
+      "total_seconds": 919.08
+    },
+    "halving": {
+      "mean_composite": 0.7484,
+      "total_epochs": 573,
+      "total_seconds": 2292.51
+    },
+    "speedup_halving_vs_random": 0.4
+  },
+  "sensitivity": [
+    {
+      "param": "hidden_layers",
+      "kind": "categorical",
+      "mean_impact": 0.411,
+      "max_impact": 0.7373,
+      "datasets": 5,
+      "details": [
+        {
+          "dataset": "wine",
+          "kind": "categorical",
+          "impact": 0.65,
+          "best": "128-64"
+        },
+        {
+          "dataset": "car",
+          "kind": "categorical",
+          "impact": 0.1191,
+          "best": "128"
+        },
+        {
+          "dataset": "dropout",
+          "kind": "categorical",
+          "impact": 0.7373,
+          "best": "128"
+        },
+        {
+          "dataset": "air",
+          "kind": "categorical",
+          "impact": 0.3095,
+          "best": "256-128"
+        },
+        {
+          "dataset": "adult",
+          "kind": "categorical",
+          "impact": 0.2393,
+          "best": "64-32"
+        }
+      ]
+    },
+    {
+      "param": "dropout",
+      "kind": "numeric",
+      "mean_impact": 0.3966,
+      "max_impact": 0.5969,
+      "datasets": 5,
+      "details": [
+        {
+          "dataset": "wine",
+          "kind": "numeric",
+          "impact": 0.4041,
+          "best": 0.3
+        },
+        {
+          "dataset": "car",
+          "kind": "numeric",
+          "impact": 0.4989,
+          "best": 0.1
+        },
+        {
+          "dataset": "dropout",
+          "kind": "numeric",
+          "impact": 0.0878,
+          "best": 0.3
+        },
+        {
+          "dataset": "air",
+          "kind": "numeric",
+          "impact": 0.3953,
+          "best": 0.1
+        },
+        {
+          "dataset": "adult",
+          "kind": "numeric",
+          "impact": 0.5969,
+          "best": 0.1
+        }
+      ]
+    },
+    {
+      "param": "class_weights",
+      "kind": "categorical",
+      "mean_impact": 0.3903,
+      "max_impact": 0.7652,
+      "datasets": 2,
+      "details": [
+        {
+          "dataset": "car",
+          "kind": "categorical",
+          "impact": 0.0155,
+          "best": "True"
+        },
+        {
+          "dataset": "adult",
+          "kind": "categorical",
+          "impact": 0.7652,
+          "best": "False"
+        }
+      ]
+    },
+    {
+      "param": "grad_clip",
+      "kind": "numeric",
+      "mean_impact": 0.3826,
+      "max_impact": 0.5434,
+      "datasets": 5,
+      "details": [
+        {
+          "dataset": "wine",
+          "kind": "numeric",
+          "impact": 0.5434,
+          "best": 1.0
+        },
+        {
+          "dataset": "car",
+          "kind": "numeric",
+          "impact": 0.5196,
+          "best": 0.0
+        },
+        {
+          "dataset": "dropout",
+          "kind": "numeric",
+          "impact": 0.4543,
+          "best": 1.0
+        },
+        {
+          "dataset": "air",
+          "kind": "numeric",
+          "impact": 0.2227,
+          "best": 0.0
+        },
+        {
+          "dataset": "adult",
+          "kind": "numeric",
+          "impact": 0.1732,
+          "best": 1.0
+        }
+      ]
+    },
+    {
+      "param": "optimizer",
+      "kind": "categorical",
+      "mean_impact": 0.3253,
+      "max_impact": 0.8602,
+      "datasets": 5,
+      "details": [
+        {
+          "dataset": "wine",
+          "kind": "categorical",
+          "impact": 0.4117,
+          "best": "adam"
+        },
+        {
+          "dataset": "car",
+          "kind": "categorical",
+          "impact": 0.8602,
+          "best": "adam"
+        },
+        {
+          "dataset": "dropout",
+          "kind": "categorical",
+          "impact": 0.2921,
+          "best": "adam"
+        },
+        {
+          "dataset": "air",
+          "kind": "categorical",
+          "impact": 0.0019,
+          "best": "adam"
+        },
+        {
+          "dataset": "adult",
+          "kind": "categorical",
+          "impact": 0.0606,
+          "best": "adam"
+        }
+      ]
+    },
+    {
+      "param": "learning_rate",
+      "kind": "numeric",
+      "mean_impact": 0.2833,
+      "max_impact": 0.3833,
+      "datasets": 5,
+      "details": [
+        {
+          "dataset": "wine",
+          "kind": "numeric",
+          "impact": 0.3833,
+          "best": 0.00827346259044145
+        },
+        {
+          "dataset": "car",
+          "kind": "numeric",
+          "impact": 0.3,
+          "best": 0.02141170407120592
+        },
+        {
+          "dataset": "dropout",
+          "kind": "numeric",
+          "impact": 0.3167,
+          "best": 0.0008542769693767825
+        },
+        {
+          "dataset": "air",
+          "kind": "numeric",
+          "impact": 0.05,
+          "best": 0.001
+        },
+        {
+          "dataset": "adult",
+          "kind": "numeric",
+          "impact": 0.3667,
+          "best": 0.010593350741464228
+        }
+      ]
+    },
+    {
+      "param": "lr_scheduler",
+      "kind": "categorical",
+      "mean_impact": 0.2746,
+      "max_impact": 0.4626,
+      "datasets": 5,
+      "details": [
+        {
+          "dataset": "wine",
+          "kind": "categorical",
+          "impact": 0.0885,
+          "best": "None"
+        },
+        {
+          "dataset": "car",
+          "kind": "categorical",
+          "impact": 0.0956,
+          "best": "None"
+        },
+        {
+          "dataset": "dropout",
+          "kind": "categorical",
+          "impact": 0.4373,
+          "best": "None"
+        },
+        {
+          "dataset": "air",
+          "kind": "categorical",
+          "impact": 0.289,
+          "best": "None"
+        },
+        {
+          "dataset": "adult",
+          "kind": "categorical",
+          "impact": 0.4626,
+          "best": "None"
+        }
+      ]
+    },
+    {
+      "param": "batch_norm",
+      "kind": "categorical",
+      "mean_impact": 0.2211,
+      "max_impact": 0.3897,
+      "datasets": 5,
+      "details": [
+        {
+          "dataset": "wine",
+          "kind": "categorical",
+          "impact": 0.071,
+          "best": "None"
+        },
+        {
+          "dataset": "car",
+          "kind": "categorical",
+          "impact": 0.0924,
+          "best": "None"
+        },
+        {
+          "dataset": "dropout",
+          "kind": "categorical",
+          "impact": 0.2331,
+          "best": "None"
+        },
+        {
+          "dataset": "air",
+          "kind": "categorical",
+          "impact": 0.3897,
+          "best": "None"
+        },
+        {
+          "dataset": "adult",
+          "kind": "categorical",
+          "impact": 0.3193,
+          "best": "None"
+        }
+      ]
+    },
+    {
+      "param": "weight_decay",
+      "kind": "numeric",
+      "mean_impact": 0.2015,
+      "max_impact": 0.4743,
+      "datasets": 5,
+      "details": [
+        {
+          "dataset": "wine",
+          "kind": "numeric",
+          "impact": 0.3006,
+          "best": 0.0001
+        },
+        {
+          "dataset": "car",
+          "kind": "numeric",
+          "impact": 0.0264,
+          "best": 0.001
+        },
+        {
+          "dataset": "dropout",
+          "kind": "numeric",
+          "impact": 0.0601,
+          "best": 0.0
+        },
+        {
+          "dataset": "air",
+          "kind": "numeric",
+          "impact": 0.146,
+          "best": 0.0001
+        },
+        {
+          "dataset": "adult",
+          "kind": "numeric",
+          "impact": 0.4743,
+          "best": 0.001
+        }
+      ]
+    },
+    {
+      "param": "batch_size",
+      "kind": "categorical",
+      "mean_impact": 0.1796,
+      "max_impact": 0.3994,
+      "datasets": 5,
+      "details": [
+        {
+          "dataset": "wine",
+          "kind": "categorical",
+          "impact": 0.3994,
+          "best": "16"
+        },
+        {
+          "dataset": "car",
+          "kind": "categorical",
+          "impact": 0.3066,
+          "best": "16"
+        },
+        {
+          "dataset": "dropout",
+          "kind": "categorical",
+          "impact": 0.0761,
+          "best": "16"
+        },
+        {
+          "dataset": "air",
+          "kind": "categorical",
+          "impact": 0.02,
+          "best": "32"
+        },
+        {
+          "dataset": "adult",
+          "kind": "categorical",
+          "impact": 0.0961,
+          "best": "256"
+        }
+      ]
+    }
+  ],
+  "rows": [
+    {
+      "dataset": "wine",
+      "label": "Wine Quality (tinto)",
+      "task": "regression",
+      "seed": 42,
+      "n_train": 1089,
+      "scoring": "val_loss",
+      "fixed": {
+        "composite": 0.4545,
+        "metrics": {
+          "rmse": 0.6219,
+          "mae": 0.4888,
+          "r2": 0.4545
+        },
+        "headline": "R2=0.455 RMSE=0.622",
+        "epochs": 32,
+        "seconds": 9.22,
+        "hparams": "lr=1.00e-03 b=32 h=[64-32] drop=0.1"
+      },
+      "random": {
+        "composite": 0.4579,
+        "metrics": {
+          "rmse": 0.62,
+          "mae": 0.4909,
+          "r2": 0.4579
+        },
+        "headline": "R2=0.458 RMSE=0.620",
+        "epochs": 168,
+        "seconds": 29.23,
+        "hparams": "lr=8.27e-03 b=16 h=[128-64] drop=0.3 opt=sgd sched=plateau clip=1.0"
+      },
+      "halving": {
+        "composite": 0.4579,
+        "metrics": {
+          "rmse": 0.62,
+          "mae": 0.4909,
+          "r2": 0.4579
+        },
+        "headline": "R2=0.458 RMSE=0.620",
+        "epochs": 109,
+        "seconds": 21.58,
+        "epochs_saved": 74,
+        "hparams": "lr=8.27e-03 b=16 h=[128-64] drop=0.3 opt=sgd sched=plateau clip=1.0"
+      }
+    },
+    {
+      "dataset": "car",
+      "label": "car",
+      "task": "classification",
+      "seed": 42,
+      "n_train": 1382,
+      "scoring": "val_f1_macro",
+      "fixed": {
+        "composite": 0.9299,
+        "metrics": {
+          "accuracy": 0.9711,
+          "f1_macro": 0.9479,
+          "min_recall": 0.8571
+        },
+        "headline": "acc=0.971 f1=0.948 min_rec=0.857",
+        "epochs": 45,
+        "seconds": 8.91,
+        "hparams": "lr=1.00e-03 b=32 h=[64-32] drop=0.1 cw=sí"
+      },
+      "random": {
+        "composite": 0.9369,
+        "metrics": {
+          "accuracy": 0.9827,
+          "f1_macro": 0.9558,
+          "min_recall": 0.8571
+        },
+        "headline": "acc=0.983 f1=0.956 min_rec=0.857",
+        "epochs": 186,
+        "seconds": 40.72,
+        "hparams": "lr=2.14e-02 b=128 h=[64-32] drop=0.1 BN"
+      },
+      "halving": {
+        "composite": 0.9369,
+        "metrics": {
+          "accuracy": 0.9827,
+          "f1_macro": 0.9558,
+          "min_recall": 0.8571
+        },
+        "headline": "acc=0.983 f1=0.956 min_rec=0.857",
+        "epochs": 116,
+        "seconds": 21.9,
+        "epochs_saved": 72,
+        "hparams": "lr=2.14e-02 b=128 h=[64-32] drop=0.1 BN"
+      }
+    },
+    {
+      "dataset": "dropout",
+      "label": "dropout",
+      "task": "classification",
+      "seed": 42,
+      "n_train": 3539,
+      "scoring": "val_loss",
+      "fixed": {
+        "composite": 0.6588,
+        "metrics": {
+          "accuracy": 0.7919,
+          "f1_macro": 0.7224,
+          "min_recall": 0.4177
+        },
+        "headline": "acc=0.792 f1=0.722 min_rec=0.418",
+        "epochs": 25,
+        "seconds": 12.6,
+        "hparams": "lr=1.00e-03 b=32 h=[64-32] drop=0.1"
+      },
+      "random": {
+        "composite": 0.6355,
+        "metrics": {
+          "accuracy": 0.7851,
+          "f1_macro": 0.7046,
+          "min_recall": 0.3671
+        },
+        "headline": "acc=0.785 f1=0.705 min_rec=0.367",
+        "epochs": 186,
+        "seconds": 110.27,
+        "hparams": "lr=8.54e-04 b=16 h=[128] drop=0.3 BN sched=plateau clip=1.0"
+      },
+      "halving": {
+        "composite": 0.6588,
+        "metrics": {
+          "accuracy": 0.7919,
+          "f1_macro": 0.7224,
+          "min_recall": 0.4177
+        },
+        "headline": "acc=0.792 f1=0.722 min_rec=0.418",
+        "epochs": 114,
+        "seconds": 200.14,
+        "epochs_saved": 72,
+        "hparams": "lr=1.00e-03 b=32 h=[64-32] drop=0.1"
+      }
+    },
+    {
+      "dataset": "air",
+      "label": "air",
+      "task": "regression",
+      "seed": 42,
+      "n_train": 5551,
+      "scoring": "val_loss",
+      "fixed": {
+        "composite": 0.9167,
+        "metrics": {
+          "rmse": 0.4263,
+          "mae": 0.2694,
+          "r2": 0.9167
+        },
+        "headline": "R2=0.917 RMSE=0.426",
+        "epochs": 45,
+        "seconds": 39.65,
+        "hparams": "lr=1.00e-03 b=32 h=[64-32] drop=0.1"
+      },
+      "random": {
+        "composite": 0.9167,
+        "metrics": {
+          "rmse": 0.4263,
+          "mae": 0.2694,
+          "r2": 0.9167
+        },
+        "headline": "R2=0.917 RMSE=0.426",
+        "epochs": 194,
+        "seconds": 132.79,
+        "hparams": "lr=1.00e-03 b=32 h=[64-32] drop=0.1"
+      },
+      "halving": {
+        "composite": 0.9167,
+        "metrics": {
+          "rmse": 0.4263,
+          "mae": 0.2694,
+          "r2": 0.9167
+        },
+        "headline": "R2=0.917 RMSE=0.426",
+        "epochs": 133,
+        "seconds": 101.76,
+        "epochs_saved": 74,
+        "hparams": "lr=1.00e-03 b=32 h=[64-32] drop=0.1"
+      }
+    },
+    {
+      "dataset": "adult",
+      "label": "adult",
+      "task": "classification",
+      "seed": 42,
+      "n_train": 26027,
+      "scoring": "val_f1_macro",
+      "fixed": {
+        "composite": 0.7919,
+        "metrics": {
+          "accuracy": 0.8076,
+          "f1_macro": 0.7727,
+          "min_recall": 0.7903
+        },
+        "headline": "acc=0.808 f1=0.773 min_rec=0.790",
+        "epochs": 17,
+        "seconds": 73.21,
+        "hparams": "lr=1.00e-03 b=32 h=[64-32] drop=0.1 cw=sí"
+      },
+      "random": {
+        "composite": 0.7591,
+        "metrics": {
+          "accuracy": 0.8549,
+          "f1_macro": 0.7872,
+          "min_recall": 0.6033
+        },
+        "headline": "acc=0.855 f1=0.787 min_rec=0.603",
+        "epochs": 164,
+        "seconds": 606.07,
+        "hparams": "lr=1.06e-02 b=128 h=[64-32] drop=0.1 sched=plateau clip=1.0"
+      },
+      "halving": {
+        "composite": 0.7716,
+        "metrics": {
+          "accuracy": 0.858,
+          "f1_macro": 0.7954,
+          "min_recall": 0.6327
+        },
+        "headline": "acc=0.858 f1=0.795 min_rec=0.633",
+        "epochs": 101,
+        "seconds": 1947.13,
+        "epochs_saved": 77,
+        "hparams": "lr=1.00e-03 b=32 h=[64-32] drop=0.1"
+      }
+    }
+  ]
+}

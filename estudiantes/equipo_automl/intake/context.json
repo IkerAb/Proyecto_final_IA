@@ -47,7 +47,7 @@
   "images": {
     "extensions": [".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp"],
     "min_classes": 2,
-    "label_sources": ["parent_folder", "filename_prefix", "sidecar_csv"]
+    "label_sources": ["parent_folder", "filename_prefix"]
   },
   "hard_rules": [
     "No mutar sin confirmación del usuario",

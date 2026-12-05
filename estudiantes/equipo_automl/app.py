@@ -9,8 +9,10 @@ pestaña de Benchmarks con el historial de corridas.
 
 from __future__ import annotations
 
+import atexit
 import os
 import queue
+import shutil
 import threading
 from dataclasses import asdict
 from datetime import datetime
@@ -55,6 +57,15 @@ IMPROVEMENT_LABELS = {
 MAX_PREGUNTAS = 6  # casillas fijas para las preguntas de negocio del asistente
 _STOP_EVENTS: dict[str, threading.Event] = {}
 _ENGINE = None
+_TEMP_DIRS: list[Path] = []
+
+
+def _cleanup_temp_dirs() -> None:
+    for d in _TEMP_DIRS:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+atexit.register(_cleanup_temp_dirs)
 
 def _upload_file_types() -> list[str]:
     ctx = get_context()
@@ -126,6 +137,7 @@ def _preview_from_path(
             gr.update(visible=False),
             gr.update(choices=[], value=None, visible=False),
             gr.update(choices=[], value=[], visible=False),
+            gr.update(choices=[], value=None, visible=False),
             gr.update(visible=False),
         )
 
@@ -152,8 +164,35 @@ def _preview_from_path(
         gr.update(visible=False),
         gr.update(choices=[], value=None, visible=False),
         gr.update(choices=[], value=[], visible=False),
+        gr.update(choices=[], value=None, visible=False),
         gr.update(visible=False),
     )
+
+
+def _format_intake_note(result: Any, resolved: Path) -> str:
+    parts: list[str] = []
+    if result.status == "translated":
+        note = f"_Intake tradujo `{result.source_name}` → `{resolved.name}`"
+        if result.edit_log:
+            applied = [e for e in result.edit_log if e.get("applied")]
+            note += f" ({len(applied)} ediciones aplicadas)_"
+        else:
+            note += "_"
+        if result.llm.get("fallback"):
+            note += " · LLM: mock/fallback (Ollama no disponible)"
+        parts.append(note)
+    warns = [f"- ⚠️ {w.get('detail')}" for w in (result.warnings or []) if w.get("detail")]
+    if warns:
+        parts.append("**Avisos de intake:**\n" + "\n".join(warns))
+    return "\n\n".join(parts)
+
+
+def _extra_question(questions: list[Any]):
+    for q in questions:
+        qid = q["id"] if isinstance(q, dict) else q.id
+        if qid in {"nested_json", "image_label_source"}:
+            return q
+    return None
 
 
 def _empty_intake_panel():
@@ -162,6 +201,7 @@ def _empty_intake_panel():
         gr.update(visible=False),
         gr.update(choices=[], value=None, visible=False),
         gr.update(choices=[], value=[], visible=False),
+        gr.update(choices=[], value=None, visible=False),
         gr.update(visible=False),
     )
 
@@ -187,16 +227,13 @@ def load_source(source_type: str, builtin_name: str, upload: Any):
         raise gr.Error(result.reason or "No pude interpretar el archivo")
     if result.status == "needs_answer":
         sheet_q = next((q for q in result.questions if q.id == "sheet"), None)
+        extra_q = _extra_question(result.questions)
         edit_choices = [f"{e.id} — {e.op}: {e.preview or e.args}" for e in result.proposed_edits if e.requires_confirm]
-        other_qs = [q for q in result.questions if q.id not in {"sheet", "confirm_edits"}]
         md = "### Intake: hace falta tu validación\n"
         for q in result.questions:
             md += f"- **{q.id}**: {q.prompt}\n"
         if result.warnings:
             md += "\nAvisos:\n" + "\n".join(f"- {w.get('detail')}" for w in result.warnings)
-        for q in other_qs:
-            if q.choices:
-                edit_choices = edit_choices  # keep edits
         return (
             None,
             gr.update(value=None, visible=False),
@@ -214,6 +251,12 @@ def load_source(source_type: str, builtin_name: str, upload: Any):
                 label="Hoja (sheet)" if sheet_q else "Hoja",
             ),
             gr.update(choices=edit_choices, value=[], visible=bool(edit_choices), label="Ediciones a aplicar"),
+            gr.update(
+                choices=(extra_q.choices if extra_q else []),
+                value=None,
+                visible=bool(extra_q),
+                label=(extra_q.prompt if extra_q else "Pregunta adicional"),
+            ),
             gr.update(visible=True),
         )
 
@@ -221,16 +264,7 @@ def load_source(source_type: str, builtin_name: str, upload: Any):
     if resolved is None:
         raise gr.Error("Intake no produjo un archivo usable")
     kind = result.output_kind or ("image" if resolved.suffix.lower() == ".zip" else "tabular")
-    note = ""
-    if result.status == "translated":
-        note = f"_Intake tradujo `{result.source_name}` → `{resolved.name}`"
-        if result.edit_log:
-            applied = [e for e in result.edit_log if e.get("applied")]
-            note += f" ({len(applied)} ediciones aplicadas)_"
-        else:
-            note += "_"
-        if result.llm.get("fallback"):
-            note += " · LLM: mock/fallback (Ollama no disponible)"
+    note = _format_intake_note(result, resolved)
     return _preview_from_path(
         resolved,
         result.source_name or resolved.name,
@@ -242,7 +276,12 @@ def load_source(source_type: str, builtin_name: str, upload: Any):
     )
 
 
-def continue_intake(intake_pending: dict | None, sheet_value: str | None, approved_edits: list[str] | None):
+def continue_intake(
+    intake_pending: dict | None,
+    sheet_value: str | None,
+    approved_edits: list[str] | None,
+    extra_choice: str | None = None,
+):
     """Aplica respuestas del usuario y vuelve a correr intake."""
     if not intake_pending:
         raise gr.Error("No hay una validación de intake pendiente")
@@ -252,13 +291,13 @@ def continue_intake(intake_pending: dict | None, sheet_value: str | None, approv
     answers: dict[str, str] = dict(intake_pending.get("answers") or {})
     if sheet_value:
         answers["sheet"] = sheet_value
-    # Otras preguntas de choices únicas en el pending
-    for q in intake_pending.get("questions") or []:
-        if q["id"] in {"sheet", "confirm_edits"}:
-            continue
-        if q["id"] not in answers and q.get("choices"):
-            # Si solo hay una opción razonable ya contestada vía sheet/edits, skip
-            pass
+
+    extra_q = _extra_question(intake_pending.get("questions") or [])
+    if extra_q and extra_q["id"] not in answers:
+        if extra_choice is None or str(extra_choice).strip() == "":
+            raise gr.Error(f"Responde «{extra_q.get('prompt') or extra_q['id']}» antes de continuar.")
+        answers[extra_q["id"]] = str(extra_choice)
+
     ids = []
     for label in approved_edits or []:
         ids.append(str(label).split(" — ", 1)[0].strip())
@@ -267,21 +306,13 @@ def continue_intake(intake_pending: dict | None, sheet_value: str | None, approv
     else:
         answers["confirm_edits"] = "ninguna"
 
-    # image_label_source / nested_json: si estaban en questions y hay un solo choice, no forzar
-    for q in intake_pending.get("questions") or []:
-        if q["id"] in answers or q["id"] in {"sheet", "confirm_edits"}:
-            continue
-        if q["id"] == "image_label_source":
-            answers["image_label_source"] = "parent_folder"
-        if q["id"] == "nested_json":
-            answers["nested_json"] = "flatten_once"
-
     result = run_intake(source, answers=answers)
     if result.status == "rejected":
         raise gr.Error(result.reason or "Intake rechazó el archivo")
     if result.status == "needs_answer":
         # Todavía faltan preguntas
         sheet_q = next((q for q in result.questions if q.id == "sheet"), None)
+        next_extra = _extra_question(result.questions)
         edit_choices = [f"{e.id} — {e.op}: {e.preview or e.args}" for e in result.proposed_edits if e.requires_confirm]
         md = "### Intake: aún faltan respuestas\n"
         for q in result.questions:
@@ -302,6 +333,12 @@ def continue_intake(intake_pending: dict | None, sheet_value: str | None, approv
                 visible=bool(sheet_q),
             ),
             gr.update(choices=edit_choices, value=[], visible=bool(edit_choices)),
+            gr.update(
+                choices=(next_extra.choices if next_extra else []),
+                value=None,
+                visible=bool(next_extra),
+                label=(next_extra.prompt if next_extra else "Pregunta adicional"),
+            ),
             gr.update(visible=True),
         )
 
@@ -309,7 +346,7 @@ def continue_intake(intake_pending: dict | None, sheet_value: str | None, approv
     if resolved is None:
         raise gr.Error("Intake no produjo un archivo usable")
     kind = result.output_kind or ("image" if resolved.suffix.lower() == ".zip" else "tabular")
-    note = f"_Intake listo: `{result.source_name}` → `{resolved.name}`_"
+    note = _format_intake_note(result, resolved) or f"_Intake listo: `{result.source_name}` → `{resolved.name}`_"
     return _preview_from_path(
         resolved,
         result.source_name or resolved.name,
@@ -615,21 +652,33 @@ def stop_training(request: gr.Request):
         gr.Info("Se detendrá al terminar la época actual")
 
 
-def run_search(bundle, n_trials, max_epochs, patience, search_seed, train_seed, request: gr.Request,
-               class_weights=False, augment=False):
-    """Búsqueda aleatoria: elige por pérdida de Validation; Test se evalúa después, una vez."""
+def _prioridad_md(prioridad: dict | None) -> str:
+    if isinstance(prioridad, dict) and prioridad.get("prioridad"):
+        desc = prioridad.get("descripcion") or prioridad.get("prioridad")
+        return f"**Prioridad activa (del chat):** {desc} Auto-Train ajustará métrica y pesos."
+    return "**Prioridad activa:** equilibrio estándar (cuéntale al asistente en el chat si un error te cuesta más)."
+
+
+def run_search(
+    bundle,
+    n_trials,
+    max_epochs,
+    patience,
+    search_seed,
+    train_seed,
+    request: gr.Request,
+    class_weights=False,
+    augment=False,
+    prioridad=None,
+    auto_mode=False,
+    retrain_epochs=0,
+):
+    """Búsqueda aleatoria o Auto-Train inteligente sobre Validation; Test se evalúa después, una vez."""
     if bundle is None:
         raise gr.Error("Primero prepara los datos en la pestaña 1")
     eng = engine()
     session = getattr(request, "session_hash", None) or "local"
-    base = {
-        **DEFAULT_HPARAMS,
-        "epochs": int(max_epochs),
-        "patience": int(patience),
-        "seed": int(train_seed),
-        "class_weights": bool(class_weights),
-        "augment": bool(augment),
-    }
+    strategy = busqueda.recommend_search_strategy(bundle, prioridad) if auto_mode else None
     stop = threading.Event()
     _STOP_EVENTS[session] = stop
     events: queue.Queue = queue.Queue()
@@ -638,10 +687,43 @@ def run_search(bundle, n_trials, max_epochs, patience, search_seed, train_seed, 
 
     def worker():
         try:
-            outcome["search"] = busqueda.random_search(
-                bundle, eng, base, n_trials=int(n_trials), seed=int(search_seed), checkpoint_path=ckpt,
-                on_trial_end=lambda t, b: events.put((t, b)), should_stop=stop.is_set,
-            )
+            if auto_mode:
+                outcome["search"] = busqueda.auto_train(
+                    bundle,
+                    eng,
+                    prioridad=prioridad,
+                    n_trials=int(n_trials),
+                    search_epochs=int(max_epochs),
+                    final_epochs=int(retrain_epochs),
+                    patience=int(patience),
+                    seed=int(search_seed),
+                    train_seed=int(train_seed),
+                    checkpoint_path=ckpt,
+                    on_trial_end=lambda t, b: events.put(("trial", (t, b))),
+                    on_status=lambda msg: events.put(("status", msg)),
+                    should_stop=stop.is_set,
+                )
+            else:
+                base = {
+                    **DEFAULT_HPARAMS,
+                    "epochs": int(max_epochs),
+                    "patience": int(patience),
+                    "seed": int(train_seed),
+                    "class_weights": bool(class_weights),
+                    "augment": bool(augment),
+                }
+                outcome["search"] = busqueda.random_search(
+                    bundle,
+                    eng,
+                    base,
+                    n_trials=int(n_trials),
+                    seed=int(search_seed),
+                    checkpoint_path=ckpt,
+                    on_trial_end=lambda t, b: events.put(("trial", (t, b))),
+                    should_stop=stop.is_set,
+                    retrain_epochs=int(retrain_epochs),
+                    on_status=lambda msg: events.put(("status", msg)),
+                )
         except BaseException as exc:  # se reporta en la UI
             outcome["error"] = exc
         finally:
@@ -650,14 +732,31 @@ def run_search(bundle, n_trials, max_epochs, patience, search_seed, train_seed, 
     threading.Thread(target=worker, daemon=True).start()
     trials: list = []
     no_change = (gr.skip(),) * (len(HP_FIELDS) + 2)
-    yield busqueda.trials_table(trials), f"⏳ Intento 1/{int(n_trials)} en curso…", *no_change
+    intro = (
+        f"⏳ **Auto-Train** ({strategy['explanation']}) · {int(n_trials)} candidatos con poda multi-ronda…"
+        if strategy is not None
+        else f"⏳ Intento 1/{int(n_trials)} en curso…"
+    )
+    yield busqueda.trials_table(trials), intro, *no_change
     while (item := events.get()) is not None:
-        trial, best = item
+        kind, payload = item
+        if kind == "status":
+            yield busqueda.trials_table(trials), str(payload), *no_change
+            continue
+        trial, best = payload
         trials.append(trial)
-        status = (
-            f"Intento **{trial.number}/{int(n_trials)}** listo · val loss `{trial.best_val_loss:.4f}` · "
-            f"mejor hasta ahora: intento **{best.number}** (val loss `{best.best_val_loss:.4f}`)"
-        )
+        prefix = f"Ronda **{trial.round}** · Intento **#{trial.number}**" if auto_mode else f"Intento **{trial.number}/{int(n_trials)}**"
+        if trial.scoring != "val_loss":
+            status = (
+                f"{prefix} listo · {busqueda.SCORING_LABELS[trial.scoring]} "
+                f"`{trial.score:.4f}` (val loss `{trial.best_val_loss:.4f}`) · "
+                f"mejor hasta ahora: intento **{best.number}** (`{best.score:.4f}`)"
+            )
+        else:
+            status = (
+                f"{prefix} listo · val loss `{trial.best_val_loss:.4f}` · "
+                f"mejor hasta ahora: intento **{best.number}** (val loss `{best.best_val_loss:.4f}`)"
+            )
         yield busqueda.trials_table(trials), status, *no_change
     _STOP_EVENTS.pop(session, None)
     if "error" in outcome:
@@ -668,11 +767,29 @@ def run_search(bundle, n_trials, max_epochs, patience, search_seed, train_seed, 
         return
     best_hp = dict(search.best.hparams)
     hp = {k: v for k, v in best_hp.items() if k != "checkpoint_path"}
-    hp["origen"] = f"AutoML #{search.best.number}"
+    hp["origen"] = f"Auto-Train #{search.best.number}" if auto_mode else f"AutoML #{search.best.number}"
+    hp["criterio"] = search.meta.get("criterio")
+    retrain_note = (
+        f" Ganador reentrenado a **{search.meta['retrain_epochs']}** épocas "
+        f"(mejor época **{search.meta['retrain_best_epoch']}**, val loss `{search.meta['retrain_best_val_loss']:.4f}`)."
+        if search.meta.get("retrained")
+        else ""
+    )
+    halving_note = (
+        f" Cómputo: **{search.meta.get('total_epochs', 0)}** épocas totales "
+        f"(ahorro estimado de **{search.meta.get('epochs_saved', 0)}** épocas vs búsqueda plana)."
+        if search.meta.get("method") == "successive_halving"
+        else ""
+    )
+    score_txt = (
+        f"{search.meta.get('criterio')} `{search.best.score:.4f}`, val loss `{search.best.best_val_loss:.4f}`"
+        if search.best.scoring != "val_loss"
+        else f"val loss `{search.best.best_val_loss:.4f}`"
+    )
     status = (
-        f"✅ {len(search.trials)} intentos{' (detenida)' if search.stopped else ''}. Ganador: intento "
-        f"**{search.best.number}** (val loss `{search.best.best_val_loss:.4f}`). Sus hiperparámetros ya están "
-        "cargados en la pestaña 2 y el modelo se evaluó en Test en la pestaña 3."
+        f"✅ {len(search.trials)} evaluaciones{' (detenida)' if search.stopped else ''}. Ganador: intento "
+        f"**{search.best.number}** ({score_txt}).{retrain_note}{halving_note} Sus hiperparámetros ya están cargados en la "
+        "pestaña 2, el modelo se evaluó en Test en la pestaña 3 y quedó listo en la pestaña 4."
     )
     hp_values = (
         best_hp["learning_rate"], best_hp["batch_size"], best_hp["epochs"], best_hp["optimizer"],
@@ -804,6 +921,7 @@ def export_results(bundle, result, hp, eval_res, runs):
         payload["matriz_confusion"] = np.asarray(eval_res["confusion_matrix"]).tolist()
         payload["clases"] = bundle.class_names
     out_dir = Path(tempfile.mkdtemp(prefix="automl_export_"))
+    _TEMP_DIRS.append(out_dir)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     json_path = out_dir / f"resultado_{stamp}.json"
     json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
@@ -944,6 +1062,7 @@ def build_demo() -> gr.Blocks:
                         intake_md = gr.Markdown(visible=False)
                         intake_sheet = gr.Dropdown(label="Hoja (sheet)", choices=[], visible=False)
                         intake_edits = gr.CheckboxGroup(label="Ediciones a aplicar", choices=[], visible=False)
+                        intake_extra = gr.Radio(label="Pregunta adicional", choices=[], value=None, visible=False)
                         intake_continue = gr.Button("Continuar intake", variant="primary")
                     target = gr.Dropdown(label="Variable a predecir", choices=[], visible=False)
                     task = gr.Radio(TASK_CHOICES, value="classification", label="Tarea")
@@ -1005,17 +1124,27 @@ def build_demo() -> gr.Blocks:
             tab_automl.select(lambda: "AutoML · búsqueda", None, tab_state)
             gr.Markdown(
                 "Prueba combinaciones aleatorias de learning rate, batch, capas, dropout, L2, BatchNorm y "
-                "scheduler. **Gana la de menor pérdida de Validation**; Test no participa en la elección y se "
-                "evalúa una sola vez con el ganador."
+                "scheduler. **Auto-Train inteligente** adapta métrica y pesos según tu prioridad y el desbalance "
+                "en Train, y reentrena al ganador. **Test nunca participa en la elección** y se evalúa una sola vez."
             )
+            auto_prio_md = gr.Markdown(_prioridad_md(None))
             with gr.Row():
                 with gr.Column(scale=1):
+                    auto_mode = gr.Checkbox(
+                        value=True,
+                        label="Auto-Train inteligente (usa prioridad del chat, detecta desbalance, prueba pesos y reentrena ganador)",
+                    )
                     n_trials = gr.Slider(2, 50, value=10, step=1, label="Intentos")
-                    search_epochs = gr.Slider(5, 200, value=40, step=1, label="Épocas máximas por intento")
+                    search_epochs = gr.Slider(5, 200, value=25, step=1, label="Épocas máximas por intento")
+                    retrain_epochs = gr.Slider(
+                        0, 200, value=60, step=5,
+                        label="Épocas de reentrenamiento final del ganador (0 = sin reentrenar)",
+                    )
                     search_patience = gr.Slider(2, 30, value=8, step=1, label="Paciencia de Early Stopping")
                     search_seed = gr.Number(value=0, precision=0, label="Semilla del sorteo")
-                    search_cw = gr.Checkbox(value=False, label="Pesos por clase en todos los intentos")
-                    search_aug = gr.Checkbox(value=False, label="Data augmentation en todos los intentos (imágenes)")
+                    with gr.Accordion("Opciones manuales (si apagas Auto-Train inteligente)", open=False):
+                        search_cw = gr.Checkbox(value=False, label="Pesos por clase en todos los intentos")
+                        search_aug = gr.Checkbox(value=False, label="Data augmentation en todos los intentos (imágenes)")
                     with gr.Row():
                         search_btn = gr.Button("Buscar", variant="primary")
                         search_stop = gr.Button("Detener", variant="stop")
@@ -1052,7 +1181,9 @@ def build_demo() -> gr.Blocks:
                 with gr.Column(scale=1):
                     sample_md = gr.Markdown()
                     sample_label = gr.Label(label="Probabilidades", num_top_classes=5, visible=False)
-            uso_red_ui.construir(bundle_state, result_state, engine, extra=preguntas_ui.construir)
+            _, uso_sync_fn, uso_sync_outputs, uso_gancho = uso_red_ui.construir(
+                bundle_state, result_state, engine, extra=preguntas_ui.construir, return_sync=True
+            )
 
         with gr.Tab("Benchmarks") as tab_benchmarks:
             tab_benchmarks.select(lambda: "Benchmarks", None, tab_state)
@@ -1068,7 +1199,7 @@ def build_demo() -> gr.Blocks:
         )
         load_outputs = [
             raw_state, preview, gallery, target, task, exclude, data_info,
-            intake_state, intake_md, intake_sheet, intake_edits, intake_panel,
+            intake_state, intake_md, intake_sheet, intake_edits, intake_extra, intake_panel,
         ]
         improvements = [bn_box, sched_box, clip_num, cw_box, aug_box]
         hp_outputs = [lr, batch, epochs, optim, wd, hidden, dropout, patience, *improvements]
@@ -1079,7 +1210,7 @@ def build_demo() -> gr.Blocks:
             ).then(_ocultar_asistente, None, asist_reset)
         intake_continue.click(
             continue_intake,
-            [intake_state, intake_sheet, intake_edits],
+            [intake_state, intake_sheet, intake_edits, intake_extra],
             load_outputs,
         ).then(_ocultar_asistente, None, asist_reset)
         target.input(suggest_task, [raw_state, target], [task, exclude]).then(_ocultar_asistente, None, asist_reset)
@@ -1100,17 +1231,22 @@ def build_demo() -> gr.Blocks:
         )
         eval_inputs = [bundle_state, result_state, hp_state, runs_state]
         eval_outputs = [eval_state, test_md, test_table, confusion, per_class, scatter, ckpt_file, runs_state, runs_table]
-        train_btn.click(
+        train_ev = train_btn.click(
             run_training,
             [bundle_state, lr, batch, epochs, optim, wd, hidden, dropout, patience, train_seed, *improvements],
             [loss_plot, train_status, result_state, hp_state],
-        ).then(evaluate, eval_inputs, eval_outputs)
+        ).then(evaluate, eval_inputs, eval_outputs).then(uso_sync_fn, [bundle_state, result_state], uso_sync_outputs)
+        if uso_gancho:
+            train_ev.then(*uso_gancho)
         stop_btn.click(stop_training, None, None)
-        search_btn.click(
+        search_ev = search_btn.click(
             run_search,
-            [bundle_state, n_trials, search_epochs, search_patience, search_seed, train_seed, search_cw, search_aug],
+            [bundle_state, n_trials, search_epochs, search_patience, search_seed, train_seed,
+             search_cw, search_aug, prioridad_state, auto_mode, retrain_epochs],
             [search_table, search_status, *hp_outputs, result_state, hp_state],
-        ).then(evaluate, eval_inputs, eval_outputs)
+        ).then(evaluate, eval_inputs, eval_outputs).then(uso_sync_fn, [bundle_state, result_state], uso_sync_outputs)
+        if uso_gancho:
+            search_ev.then(*uso_gancho)
         search_stop.click(stop_training, None, None)
         export_btn.click(export_results, [bundle_state, result_state, hp_state, eval_state, runs_state], export_files)
         sample_outputs = [sample_img, sample_row, sample_md, sample_label]
@@ -1129,11 +1265,27 @@ def build_demo() -> gr.Blocks:
             chat_aplicar,
             [chat_prop_state, prop_prio, raw_state, exclude, chatbot],
             [target, task, exclude, prioridad_state, chatbot, chat_prop_state, prop_box, *asist_reset],
-        )
+        ).then(_prioridad_md, prioridad_state, auto_prio_md)
         prop_no.click(chat_descartar, chatbot, [chat_prop_state, prop_box, chatbot])
-        # Al cambiar de dataset, la prioridad y cualquier propuesta pendiente dejan de valer.
+        # Al cambiar de dataset, la prioridad, el modelo y los reportes anteriores dejan de valer.
+        stale_outputs = [
+            prioridad_state, chat_prop_state, prop_box, auto_prio_md,
+            bundle_state, result_state, hp_state, eval_state,
+            prep_md, report, dist,
+            test_md, test_table, confusion, per_class, scatter, ckpt_file,
+        ]
+
+        def _reset_session():
+            oculto = gr.update(value=None, visible=False)
+            return (
+                None, None, gr.update(visible=False), _prioridad_md(None),
+                None, None, None, None,
+                "", None, None,
+                "Las métricas aparecen al terminar el entrenamiento.", None, oculto, oculto, oculto, None,
+            )
+
         for trigger in (load_btn.click, builtin.change):
-            trigger(lambda: (None, None, gr.update(visible=False)), None, [prioridad_state, chat_prop_state, prop_box])
+            trigger(_reset_session, None, stale_outputs)
         demo.load(load_source, [source, builtin, upload], load_outputs).then(
             apply_preset, [source, builtin], hp_outputs
         )

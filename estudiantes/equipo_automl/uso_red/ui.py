@@ -18,6 +18,8 @@ Las funciones sin ``gr.`` en la firma son puras y se prueban sin levantar la int
 
 from __future__ import annotations
 
+import atexit
+import shutil
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -33,6 +35,15 @@ from uso_red.predictor import Prediccion, Predictor, _fmt
 FILAS_VISTA = 200  # filas del resultado por lotes que se muestran en pantalla
 CAMPOS_POR_FILA = 3
 TAREAS = {"classification": "clasificación", "regression": "predicción de un número (regresión)"}
+_TEMP_DIRS: list[Path] = []
+
+
+def _cleanup_temp_dirs() -> None:
+    for d in _TEMP_DIRS:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+atexit.register(_cleanup_temp_dirs)
 
 
 # ---------------------------------------------------------------------------
@@ -82,6 +93,7 @@ def exportar_sesion(bundle: Any, result: Any, engine: Any = None) -> Path:
     if bundle is None or result is None:
         raise ValueError("Primero prepara los datos y entrena un modelo (pestañas 1 y 2).")
     destino = Path(tempfile.mkdtemp(prefix="automl_modelo_"))
+    _TEMP_DIRS.append(destino)
     return paquete.exportar(bundle, result.checkpoint_path, destino, model=result.model, engine=engine)
 
 
@@ -112,7 +124,9 @@ def predecir_archivo(predictor: Predictor | None, ruta: str | Path | None) -> tu
 
     tabla = predictor.tabla_lote(df)
     nuevas = [c for c in tabla.columns if c not in df.columns]
-    salida = Path(tempfile.mkdtemp(prefix="automl_lote_")) / f"predicciones_{Path(ruta).stem}_{datetime.now():%H%M%S}.csv"
+    lote_dir = Path(tempfile.mkdtemp(prefix="automl_lote_"))
+    _TEMP_DIRS.append(lote_dir)
+    salida = lote_dir / f"predicciones_{Path(ruta).stem}_{datetime.now():%H%M%S}.csv"
     tabla.to_csv(salida, index=False)
 
     pred_col, avisos_col = nuevas[0], nuevas[-1]
@@ -219,7 +233,9 @@ def construir(
     result_state: gr.State,
     engine: Callable[[], Any] | None = None,
     extra: Callable[[gr.State], Any] | None = None,
-) -> gr.State:
+    *,
+    return_sync: bool = False,
+) -> gr.State | tuple[gr.State, Callable, list[Any], Any]:
     """Crea la sección dentro del ``gr.Tab`` abierto y conecta sus eventos. Devuelve el estado del predictor.
 
     ``extra(predictor_state)`` añade componentes justo después de la ficha (lo usa la rama del LLM para
@@ -328,6 +344,18 @@ def construir(
         lambda p, f: (lambda md, vista, ruta: (md, vista, str(ruta)))(*_a_gradio(predecir_archivo, p, f)),
         [predictor_state, csv_in], [lote_md, lote_tabla, lote_file],
     )
+    if return_sync:
+        sync_outputs = [*cargado, paquete_file]
+
+        def sync_fn(bundle: Any, result: Any):
+            if bundle is None or result is None:
+                return (gr.skip(),) * len(sync_outputs)
+            eng = motor()
+            predictor = usar_sesion(bundle, result, eng)
+            zip_path = exportar_sesion(bundle, result, eng)
+            return (*_cargar(predictor), str(zip_path))
+
+        return predictor_state, sync_fn, sync_outputs, gancho
     return predictor_state
 
 
