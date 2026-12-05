@@ -62,6 +62,7 @@ estudiantes/equipo_automl/
   presets.py              # hiperparámetros por dataset y load_engine()
   busqueda.py             # Auto-Train: Successive Halving, random search, sensibilidad
   intake/                 # revisión de upload, lectura Polars/texto y traducción a CSV/ZIP
+  enriquecimiento/        # capa web opcional (diagnóstico de relevancia, fetch/parse, verificación)
   asistente/              # perfil de datos, recetas, chat lateral y preguntas a la red
   uso_red/                # paquete .zip (modelo + ficha), Predictor con avisos y UI pestaña 4
   datasets/               # CSV e imágenes que la app no descarga
@@ -118,6 +119,7 @@ Correrlos desde `estudiantes/equipo_automl/`:
 | `python scripts/probar_csv.py <csv> --target ... --task ...` | prueba un CSV no builtin |
 | `python scripts/probar_casos.py` | probes del motor; sale 1 si falla |
 | `python scripts/smoke_pipeline_hoy.py` | smoke E2E: intake → prepare → train → eval → infer → búsqueda |
+| `python scripts/enriquecer_csv.py --csv ...` | diagnóstico/enriquecimiento web opcional con verificación de relevancia |
 | `python scripts/benchmark.py --seeds 1 2 3` | benchmarks de presets; escribe en `resultados/` |
 | `python scripts/auto_tune.py --builtin Iris` | CLI de `busqueda.auto_train` (soporta `--prioridad` y `--method`) |
 | `python scripts/busqueda_hparams.py --dataset Iris` | búsqueda aleatoria sobre presets |

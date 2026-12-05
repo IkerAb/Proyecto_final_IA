@@ -29,6 +29,7 @@ from PIL import Image
 
 import busqueda
 import data_manager as dm
+import enriquecimiento
 import metrics
 from asistente.acciones import Accion, Receta, accion_para, aplicar_receta, consecuencia
 from asistente.chat import PRIORIDADES, contexto_sesion, describir_propuesta, responder
@@ -491,6 +492,142 @@ def aplicar_asistente(raw, rev, exclude, aceptadas, *respuestas):
     md = "### Cambios acordados con el asistente\n" + ("\n".join(lineas) if lineas else "- (ninguno)")
     md += f"\n\nSe aplicarán al pulsar **Preparar datos**. Receta: {len(receta.acciones)} acción(es)."
     return receta_dict, gr.update(value=exclude_value), md
+
+
+def _ocultar_enriquecimiento():
+    return (
+        None,
+        "",
+        gr.update(choices=[], value=[], visible=False),
+        gr.update(visible=False),
+        "",
+    )
+
+
+def diagnosticar_enriquecimiento_ui(
+    raw: dict | None,
+    target: str | None,
+    exclude: list[str] | None,
+    pregunta: str | None,
+):
+    """Evalúa localmente si el dataset necesita datos externos y explica por qué."""
+    if not raw:
+        raise gr.Error("Primero carga un dataset")
+    if raw.get("kind") != "tabular":
+        raise gr.Error("El enriquecimiento externo solo aplica a datasets tabulares (CSV)")
+    df = dm.read_csv(raw["path"])
+    plan = enriquecimiento.diagnosticar_enriquecimiento(
+        df, target=target, pregunta=pregunta or "", exclude=exclude
+    )
+    etiqueta_modo = {
+        "suficiente": "Dataset suficiente",
+        "mejorar_train": "Faltan variables predictivas para entrenar",
+        "responder_pregunta": "Falta dato externo para tu pregunta",
+    }[plan.modo]
+    lineas = [f"### 🔍 {etiqueta_modo}", plan.resumen]
+    if plan.propuestas:
+        lineas.append("\n**Variables verificadas por relevancia:**")
+        for p in plan.propuestas:
+            riesgo = f" · ⚠️ fuga temporal {p.riesgo_fuga_temporal}" if p.riesgo_fuga_temporal != "bajo" else ""
+            lineas.append(
+                f"- `{p.nombre_columna}` (llave: `{p.columna_llave or 'URL'}`, tipo: `{p.tipo_entidad}`, "
+                f"relevancia {p.score_relevancia:.0%}{riesgo}): {p.justificacion_relevancia}"
+            )
+    if plan.rechazadas:
+        lineas.append("\n**Descartadas antes de buscar (ruido o fuga):**")
+        for r in plan.rechazadas:
+            lineas.append(f"- `{r['columna']}`: {r['motivo']}")
+    if plan.avisos_fuga_temporal:
+        lineas.append("\n**Avisos de fuga temporal:**")
+        for a in plan.avisos_fuga_temporal:
+            lineas.append(f"- ⚠️ {a}")
+
+    choices = [
+        (f"{p.nombre_columna} — {p.descripcion} (rel. {p.score_relevancia:.0%})", p.nombre_columna)
+        for p in plan.propuestas
+    ]
+    return (
+        plan.to_dict(),
+        "\n".join(lineas),
+        gr.update(choices=choices, value=[p.nombre_columna for p in plan.propuestas], visible=bool(choices)),
+        gr.update(visible=bool(choices)),
+        "",
+    )
+
+
+def ejecutar_enriquecimiento_ui(
+    raw: dict | None,
+    target: str | None,
+    exclude: list[str] | None,
+    plan_dict: dict | None,
+    seleccionadas: list[str] | None,
+    fuente: str,
+    url_publica: str | None,
+    max_entidades: int,
+):
+    """Descarga, desambigua, verifica citas y fusiona columnas aprobadas en el dataset activo."""
+    if not raw or raw.get("kind") != "tabular":
+        raise gr.Error("Primero carga un dataset tabular")
+    if not plan_dict:
+        raise gr.Error("Primero pulsa «Diagnosticar relevancia»")
+    plan = enriquecimiento.PlanEnriquecimiento.from_dict(plan_dict)
+    sel = set(seleccionadas or [])
+    elegidas = [p for p in plan.propuestas if p.nombre_columna in sel]
+    if not elegidas:
+        raise gr.Error("Selecciona al menos una variable para buscar")
+
+    df = dm.read_csv(raw["path"])
+    try:
+        res = enriquecimiento.ejecutar_enriquecimiento(
+            df,
+            elegidas,
+            fuente=fuente,
+            url_publica=url_publica,
+            target=target,
+            max_entidades=int(max_entidades),
+        )
+    except (ValueError, enriquecimiento.FuenteError) as exc:
+        raise gr.Error(str(exc)) from exc
+
+    lineas = [
+        f"**Resultado:** {len(res.columnas_agregadas)} columna(s) agregada(s), "
+        f"{len(res.columnas_rechazadas)} rechazada(s) · peticiones={res.peticiones_red} · caché={res.cache_hits}"
+    ]
+    for rep in res.columnas_agregadas:
+        lineas.append(f"- ✅ `{rep.nombre_columna}`: cobertura {rep.cobertura:.0%} ({rep.verificados}/{rep.total_filas})")
+        for c in rep.citas_muestra[:2]:
+            lineas.append(f"  - _{c['entidad']}_ = `{c['valor']}` (cita: «{c['cita'][:90]}»)")
+    for rep in res.columnas_rechazadas:
+        lineas.append(f"- ✖️ `{rep.nombre_columna}` rechazada: {rep.motivo_rechazo}")
+    for aviso in res.avisos:
+        lineas.append(f"- {aviso}")
+    status_md = "\n".join(lineas)
+
+    if not res.columnas_agregadas:
+        return (gr.skip(), gr.skip(), gr.skip(), gr.skip(), gr.skip(), status_md, gr.skip(), gr.skip(), gr.skip())
+
+    out_dir = Path(tempfile.mkdtemp(prefix="automl_enriq_"))
+    _TEMP_DIRS.append(out_dir)
+    out_csv = out_dir / "dataset_enriquecido.csv"
+    enriquecimiento.guardar_resultado(res, out_csv)
+
+    df_out = res.df_enriquecido
+    new_raw = {"kind": "tabular", "path": str(out_csv), "name": f"{raw['name']} (enriquecido)"}
+    chosen_target = target if target in df_out.columns else str(df_out.columns[-1])
+    new_exclude = [c for c in (exclude or []) if c in df_out.columns and c != chosen_target]
+    nulls = int(df_out.isna().sum().sum())
+    info = f"**{new_raw['name']}** · {len(df_out)} filas × {df_out.shape[1]} columnas · {nulls} valores nulos"
+    return (
+        new_raw,
+        gr.update(value=df_out.head(15), visible=True),
+        gr.update(choices=list(df_out.columns), value=chosen_target, visible=True),
+        gr.update(choices=[c for c in df_out.columns if c != chosen_target], value=new_exclude, visible=True),
+        info,
+        status_md,
+        None,
+        None,
+        gr.update(visible=False),
+    )
 
 
 def split_distribution(bundle: dm.DataBundle) -> pd.DataFrame:
@@ -1027,6 +1164,7 @@ def build_demo() -> gr.Blocks:
         intake_state = gr.State(None)
         revision_state = gr.State(None)
         receta_state = gr.State(None)
+        enriq_state = gr.State(None)
         chat_prop_state = gr.State(None)
         prioridad_state = gr.State(None)
         tab_state = gr.State("1 · Datos")
@@ -1068,6 +1206,28 @@ def build_demo() -> gr.Blocks:
                     task = gr.Radio(TASK_CHOICES, value="classification", label="Tarea")
                     exclude = gr.Dropdown(label="Columnas a excluir (IDs, fugas…)", multiselect=True, visible=False)
                     asist_btn = gr.Button("🧠 Revisar con el asistente", variant="secondary")
+                    with gr.Accordion("🌐 Enriquecer dataset (opcional, usa Internet)", open=False):
+                        enriq_pregunta = gr.Textbox(
+                            label="Pregunta específica (opcional)",
+                            placeholder="Ej. ¿cuál es la población de cada país? Vacío = evaluar si faltan variables.",
+                            lines=2,
+                        )
+                        enriq_fuente = gr.Radio(
+                            [("Wikipedia pública", "wikipedia"), ("URL pública específica", "url_publica")],
+                            value="wikipedia",
+                            label="Fuente externa",
+                        )
+                        enriq_url = gr.Textbox(
+                            label="URL pública (http/https)",
+                            placeholder="https://...",
+                            visible=False,
+                        )
+                        enriq_max = gr.Slider(5, 50, value=15, step=5, label="Máx. entidades únicas a consultar")
+                        enriq_diag_btn = gr.Button("🔍 Diagnosticar relevancia", variant="secondary")
+                        enriq_md = gr.Markdown()
+                        enriq_props = gr.CheckboxGroup(label="Variables verificadas a buscar", choices=[], visible=False)
+                        enriq_run_btn = gr.Button("Buscar y agregar al dataset", variant="primary", visible=False)
+                        enriq_status = gr.Markdown()
                     with gr.Accordion("Opciones de preprocesamiento", open=False):
                         seed = gr.Number(value=42, precision=0, label="Semilla de la partición")
                         scaling = gr.Radio(["standard", "minmax", "none"], value="standard", label="Escalado numérico")
@@ -1204,15 +1364,27 @@ def build_demo() -> gr.Blocks:
         improvements = [bn_box, sched_box, clip_num, cw_box, aug_box]
         hp_outputs = [lr, batch, epochs, optim, wd, hidden, dropout, patience, *improvements]
         asist_reset = [revision_state, receta_state, asist_panel]
+        enriq_reset = [enriq_state, enriq_md, enriq_props, enriq_run_btn, enriq_status]
         for trigger in (load_btn.click, builtin.change):
             trigger(load_source, [source, builtin, upload], load_outputs).then(
                 apply_preset, [source, builtin], hp_outputs
-            ).then(_ocultar_asistente, None, asist_reset)
+            ).then(_ocultar_asistente, None, asist_reset).then(_ocultar_enriquecimiento, None, enriq_reset)
         intake_continue.click(
             continue_intake,
             [intake_state, intake_sheet, intake_edits, intake_extra],
             load_outputs,
-        ).then(_ocultar_asistente, None, asist_reset)
+        ).then(_ocultar_asistente, None, asist_reset).then(_ocultar_enriquecimiento, None, enriq_reset)
+        enriq_fuente.change(lambda f: gr.update(visible=f == "url_publica"), enriq_fuente, enriq_url)
+        enriq_diag_btn.click(
+            diagnosticar_enriquecimiento_ui,
+            [raw_state, target, exclude, enriq_pregunta],
+            [enriq_state, enriq_md, enriq_props, enriq_run_btn, enriq_status],
+        )
+        enriq_run_btn.click(
+            ejecutar_enriquecimiento_ui,
+            [raw_state, target, exclude, enriq_state, enriq_props, enriq_fuente, enriq_url, enriq_max],
+            [raw_state, preview, target, exclude, data_info, enriq_status, *asist_reset],
+        )
         target.input(suggest_task, [raw_state, target], [task, exclude]).then(_ocultar_asistente, None, asist_reset)
         asist_btn.click(
             revisar_datos,

@@ -16,6 +16,7 @@ Validation.
 | UI, métricas, Docker y benchmarks | `app.py`, `metrics.py`, `presets.py`, `scripts/benchmark.py`, `Dockerfile` | Integrante 3 | ✅ listo + pruebas |
 | Auto-Train y búsqueda de hiperparámetros | `busqueda.py`, `scripts/auto_tune.py`, `scripts/busqueda_hparams.py`, `scripts/benchmark_automl.py` | Integrante 2 / compartido | ✅ listo: Successive Halving, espacio adaptativo y prioridad |
 | Intake (revisión LLM local) | `intake/` | compartido (no toca `prepare_*`) | ✅ CSV/ZIP/texto/xlsx; Polars + Qwen/Ollama o mock |
+| Enriquecimiento externo opcional | `enriquecimiento/`, `scripts/enriquecer_csv.py` | Integrante 2 / opcional | ✅ Diagnóstico de relevancia, desambiguación de homónimos, anclaje anti-alucinación y caché |
 | Asistente de datos y preguntas | `asistente/` (`perfil.py`, `chat.py`, `preguntas_red.py`) | compartido | ✅ perfil, recetas, chat lateral y preguntas a la red |
 | Uso del modelo entrenado | `uso_red/` (`paquete.py`, `predictor.py`, `ui.py`) | compartido | ✅ paquete `.zip`, predicción con avisos y "¿qué pasaría si?" |
 
@@ -122,6 +123,13 @@ pestaña 1, tras elegir la variable a predecir, **🧠 Revisar con el asistente*
    Train. La receta queda en el reporte (`receta_asistente`).
 
 Usa la misma configuración que el intake (`intake/context.json`, `INTAKE_LLM_PROVIDER`).
+
+### 0c. Enriquecimiento externo opcional (`enriquecimiento/`)
+
+Capa opcional (apagada hasta que el usuario pulsa **🔍 Diagnosticar relevancia** o ejecuta `scripts/enriquecer_csv.py`; 0 dependencias extra, patrón ligero `Fetch → Parse HTML → Extracción estructurada`):
+
+- **Diagnóstico local previo a la red (`diagnostico.py`)**: distingue si al dataset le faltan variables predictivas útiles para entrenar (`mejorar_train`) o si falta un atributo puntual para contestar una pregunta específica (`responder_pregunta`), y evita buscar ruido cuando los datos ya bastan (`suficiente`) o cuando la candidata filtraría al `target`.
+- **Verificación estricta de relevancia y antialucinación (`fuentes.py`, `extractor.py`)**: valida URLs (anti-SSRF), rechaza retos CAPTCHA/403 sin eludirlos, desambigua homónimos por dominio (`tipo_entidad`), exige cita textual real en el documento para cada valor extraído (si no, `NaN`), descarta columnas constantes o de baja cobertura (`< 40 %`), advierte posible fuga temporal y cachea en disco.
 
 **Chat (fase 2, `chat.py`).** Panel lateral visible en todas las pestañas. El código arma el
 *contexto de la sesión* (dataset, objetivo, revisión, receta, partición, entrenamiento, métricas,
@@ -239,6 +247,7 @@ estudiantes/equipo_automl/
 ├── metrics.py, presets.py  # métricas y presets (Integrante 3)
 ├── busqueda.py             # Auto-Train (Successive Halving + random search + sensibilidad)
 ├── intake/                 # revisión de uploads y lectura Polars + Qwen/mock
+├── enriquecimiento/        # capa web opcional: diagnóstico, fetch/parse, desambiguación y anclaje
 ├── asistente/              # perfil de datos, chat lateral y preguntas en lenguaje natural
 ├── uso_red/                # paquete .zip, Predictor con avisos y "¿qué pasaría si?"
 ├── datasets/               # Iris, Wine Quality, MNIST subset y CSV de banco custom
