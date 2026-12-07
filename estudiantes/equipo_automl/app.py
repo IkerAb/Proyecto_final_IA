@@ -1,7 +1,8 @@
 """AutoML Harness — interfaz Gradio (Integrante 3).
 
 Flujo: 1) Datos → 2) Entrenamiento (curvas en vivo) o AutoML (búsqueda de hiperparámetros) →
-3) Evaluación en Test → 4) Inferencia, más una pestaña de Benchmarks con el historial de corridas.
+3) Evaluación en Test → 4) Inferencia (ejemplos de Test y uso del modelo, ver ``uso_red/``), más una
+pestaña de Benchmarks con el historial de corridas.
 
     python app.py          # http://127.0.0.1:7860
 """
@@ -30,11 +31,14 @@ import metrics
 from asistente.acciones import Accion, Receta, accion_para, aplicar_receta, consecuencia
 from asistente.chat import PRIORIDADES, contexto_sesion, describir_propuesta, responder
 from asistente.decision import revisar
+from asistente.entrenamiento import aconsejar_entrenamiento, formatear_consejo
 from asistente.perfil import Hallazgo
 from intake import run_intake
 from intake.context_loader import get_context
 from intake.lectura import TEXT_SUFFIXES
 from presets import DEFAULT_HPARAMS, PRESETS, load_engine, parse_hidden_layers
+from asistente import preguntas_ui
+from uso_red import ui as uso_red_ui
 
 ROOT = Path(__file__).resolve().parent
 CHECKPOINT_DIR = ROOT / "checkpoints"
@@ -502,6 +506,39 @@ def improvement_kwargs(batch_norm, scheduler, grad_clip, class_weights, augment)
 # ---------------------------------------------------------------------------
 
 
+def sugerir_entrenamiento(bundle, prioridad=None):
+    """Calcula la TrainConfig propuesta (LLM o reglas) y prepara la tarjeta Aplicar/Descartar."""
+    if bundle is None:
+        raise gr.Error("Primero prepara los datos en la pestaña 1")
+    propuesta = aconsejar_entrenamiento(bundle, prioridad=prioridad)
+    return propuesta, gr.update(value=formatear_consejo(propuesta), visible=True), gr.update(visible=True)
+
+
+def aplicar_consejo_entrenamiento(propuesta):
+    """Llena los controles de la pestaña Entrenamiento con la propuesta confirmada."""
+    if not propuesta:
+        raise gr.Error("No hay una propuesta de configuración pendiente")
+    cfg = propuesta["config_dict"]
+    hp_values = (
+        cfg["learning_rate"],
+        cfg["batch_size"],
+        cfg["epochs"],
+        cfg["optimizer"],
+        cfg["weight_decay"],
+        ", ".join(map(str, cfg["hidden_layers"])),
+        cfg["dropout"],
+        cfg["patience"],
+        *improvement_values(cfg),
+    )
+    msg = "✅ **Configuración del asistente aplicada** a los controles. Revísala o pulsa **Entrenar**."
+    return (*hp_values, None, gr.update(visible=False), msg)
+
+
+def descartar_consejo_entrenamiento():
+    """Oculta la tarjeta del asesor sin modificar los controles actuales."""
+    return None, gr.update(visible=False)
+
+
 def loss_frame(history) -> pd.DataFrame:
     """Formato largo para gr.LinePlot. Sin historial devuelve ``None``: en Gradio 5.50 un plot que
     recibe un DataFrame vacío deja de redibujarse con las actualizaciones siguientes."""
@@ -780,52 +817,6 @@ def random_index(bundle):
     return int(np.random.default_rng().integers(len(bundle.y_test)))
 
 
-def predict_upload(bundle, result, image):
-    if bundle is None or result is None:
-        raise gr.Error("Entrena un modelo primero")
-    if bundle.kind != "image":
-        raise gr.Error("La predicción con imagen propia solo aplica a datasets de imágenes")
-    if image is None:
-        raise gr.Error("Sube una imagen")
-    pre = bundle.preprocessor
-    x = dm.load_images([Path(image)], pre.image_size, pre.mode)
-    probs = engine().predict(result.model, pre.transform(x), bundle.task)[0]
-    return {c: float(p) for c, p in zip(bundle.class_names, probs)}
-
-
-def row_template(bundle) -> Any:
-    """Primera fila cruda de Test (sin el objetivo), editable para predecir valores propios."""
-    if bundle is None or bundle.kind != "tabular":
-        return gr.update(value=None, visible=False)
-    cols = bundle.preprocessor.input_columns
-    return gr.update(value=bundle.raw_test[cols].iloc[[0]].reset_index(drop=True), visible=True)
-
-
-def predict_row(bundle, result, row):
-    """Predice una fila escrita a mano con el mismo preprocesador ajustado en Train."""
-    if bundle is None or result is None:
-        raise gr.Error("Entrena un modelo primero")
-    if bundle.kind != "tabular":
-        raise gr.Error("La predicción con fila propia solo aplica a datasets tabulares")
-    if row is None or len(row) == 0:
-        raise gr.Error("Escribe al menos una fila")
-    df = pd.DataFrame(row).copy()
-    for col in bundle.preprocessor.input_columns:
-        if col in df.columns and pd.api.types.is_numeric_dtype(bundle.raw_test[col]):
-            df[col] = pd.to_numeric(df[col], errors="coerce")  # vacío o texto → nulo → imputación de Train
-    try:
-        X = bundle.preprocessor.transform(df)
-    except (ValueError, KeyError) as exc:
-        raise gr.Error(str(exc)) from exc
-    out = engine().predict(result.model, X, bundle.task)
-    if bundle.task == "classification":
-        probs = out[0]
-        pred = bundle.class_names[int(probs.argmax())]
-        return f"Predicción: **{pred}**", gr.update(value={c: float(p) for c, p in zip(bundle.class_names, probs)}, visible=True)
-    value = float(bundle.inverse_target(out)[0, 0])
-    return f"Predicción de **{bundle.target}**: **{value:.3f}**", gr.update(visible=False)
-
-
 def export_results(bundle, result, hp, eval_res, runs):
     """Empaqueta hiperparámetros, curva, métricas de Test y corridas en un JSON y un CSV."""
     if bundle is None or result is None or eval_res is None:
@@ -954,6 +945,7 @@ def build_demo() -> gr.Blocks:
         receta_state = gr.State(None)
         chat_prop_state = gr.State(None)
         prioridad_state = gr.State(None)
+        train_adv_state = gr.State(None)
         tab_state = gr.State("1 · Datos")
 
         gr.Markdown(INTRO)
@@ -1017,8 +1009,14 @@ def build_demo() -> gr.Blocks:
 
         with gr.Tab("2 · Entrenamiento") as tab_entrenamiento:
             tab_entrenamiento.select(lambda: "2 · Entrenamiento", None, tab_state)
+            with gr.Group(visible=False) as train_adv_box:
+                train_adv_md = gr.Markdown()
+                with gr.Row():
+                    train_adv_ok = gr.Button("Aplicar configuración", variant="primary")
+                    train_adv_no = gr.Button("Descartar")
             with gr.Row():
                 with gr.Column(scale=1):
+                    adv_btn = gr.Button("🧠 Sugerir configuración con el asistente", variant="secondary")
                     lr = gr.Number(value=DEFAULT_HPARAMS["learning_rate"], label="Learning rate")
                     batch = gr.Dropdown([8, 16, 32, 64, 128, 256], value=DEFAULT_HPARAMS["batch_size"], label="Batch size")
                     epochs = gr.Slider(1, 300, value=DEFAULT_HPARAMS["epochs"], step=1, label="Épocas máximas")
@@ -1095,18 +1093,7 @@ def build_demo() -> gr.Blocks:
                 with gr.Column(scale=1):
                     sample_md = gr.Markdown()
                     sample_label = gr.Label(label="Probabilidades", num_top_classes=5, visible=False)
-            with gr.Accordion("Probar con valores propios (datasets tabulares)", open=False):
-                gr.Markdown("Edita la fila (valores crudos, como en el CSV). Una celda vacía se imputa con lo aprendido en Train.")
-                own_row = gr.Dataframe(label="Fila a predecir", interactive=True, visible=False, wrap=True)
-                with gr.Row():
-                    row_btn = gr.Button("Predecir fila")
-                    row_md = gr.Markdown()
-                row_label = gr.Label(label="Probabilidades", num_top_classes=5, visible=False)
-            with gr.Accordion("Probar con una imagen propia (datasets de imágenes)", open=False):
-                with gr.Row():
-                    own_img = gr.Image(type="filepath", label="Imagen", height=220)
-                    own_label = gr.Label(label="Predicción", num_top_classes=5)
-                own_btn = gr.Button("Predecir imagen")
+            uso_red_ui.construir(bundle_state, result_state, engine, extra=preguntas_ui.construir)
 
         with gr.Tab("Benchmarks") as tab_benchmarks:
             tab_benchmarks.select(lambda: "Benchmarks", None, tab_state)
@@ -1135,7 +1122,9 @@ def build_demo() -> gr.Blocks:
             continue_intake,
             [intake_state, intake_sheet, intake_edits],
             load_outputs,
-        ).then(_ocultar_asistente, None, asist_reset)
+        ).then(_ocultar_asistente, None, asist_reset).then(
+            lambda: (None, gr.update(visible=False)), None, [train_adv_state, train_adv_box]
+        )
         target.input(suggest_task, [raw_state, target], [task, exclude]).then(_ocultar_asistente, None, asist_reset)
         asist_btn.click(
             revisar_datos,
@@ -1151,7 +1140,26 @@ def build_demo() -> gr.Blocks:
             prepare_data,
             [raw_state, target, task, exclude, seed, image_size, max_onehot, scaling, drop_dups, receta_state],
             [bundle_state, prep_md, report, dist],
-        ).then(row_template, bundle_state, own_row)
+        ).then(
+            sugerir_entrenamiento,
+            [bundle_state, prioridad_state],
+            [train_adv_state, train_adv_md, train_adv_box],
+        )
+        adv_btn.click(
+            sugerir_entrenamiento,
+            [bundle_state, prioridad_state],
+            [train_adv_state, train_adv_md, train_adv_box],
+        )
+        train_adv_ok.click(
+            aplicar_consejo_entrenamiento,
+            [train_adv_state],
+            [*hp_outputs, train_adv_state, train_adv_box, train_status],
+        )
+        train_adv_no.click(
+            descartar_consejo_entrenamiento,
+            None,
+            [train_adv_state, train_adv_box],
+        )
         eval_inputs = [bundle_state, result_state, hp_state, runs_state]
         eval_outputs = [eval_state, test_md, test_table, confusion, per_class, scatter, ckpt_file, runs_state, runs_table]
         train_btn.click(
@@ -1167,13 +1175,11 @@ def build_demo() -> gr.Blocks:
         ).then(evaluate, eval_inputs, eval_outputs)
         search_stop.click(stop_training, None, None)
         export_btn.click(export_results, [bundle_state, result_state, hp_state, eval_state, runs_state], export_files)
-        row_btn.click(predict_row, [bundle_state, result_state, own_row], [row_md, row_label])
         sample_outputs = [sample_img, sample_row, sample_md, sample_label]
         show_btn.click(show_sample, [bundle_state, eval_state, sample_idx], sample_outputs)
         rand_btn.click(random_index, bundle_state, sample_idx).then(
             show_sample, [bundle_state, eval_state, sample_idx], sample_outputs
         )
-        own_btn.click(predict_upload, [bundle_state, result_state, own_img], own_label)
         chat_inputs = [chat_in, chatbot, raw_state, target, task, exclude, revision_state, receta_state, bundle_state,
                        result_state, hp_state, eval_state, prioridad_state, tab_state]
         chat_outputs = [chatbot, chat_in, chat_prop_state, prop_md, prop_prio, prop_box]
@@ -1189,7 +1195,11 @@ def build_demo() -> gr.Blocks:
         prop_no.click(chat_descartar, chatbot, [chat_prop_state, prop_box, chatbot])
         # Al cambiar de dataset, la prioridad y cualquier propuesta pendiente dejan de valer.
         for trigger in (load_btn.click, builtin.change):
-            trigger(lambda: (None, None, gr.update(visible=False)), None, [prioridad_state, chat_prop_state, prop_box])
+            trigger(
+                lambda: (None, None, gr.update(visible=False), None, gr.update(visible=False)),
+                None,
+                [prioridad_state, chat_prop_state, prop_box, train_adv_state, train_adv_box],
+            )
         demo.load(load_source, [source, builtin, upload], load_outputs).then(
             apply_preset, [source, builtin], hp_outputs
         )
