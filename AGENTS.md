@@ -63,7 +63,7 @@ estudiantes/equipo_automl/
   busqueda.py             # Auto-Train: Successive Halving, random search, sensibilidad
   intake/                 # revisión de upload, lectura Polars/texto y traducción a CSV/ZIP
   enriquecimiento/        # capa web opcional (diagnóstico de relevancia, fetch/parse, verificación)
-  asistente/              # perfil de datos, recetas, chat lateral y preguntas a la red
+  asistente/              # perfil de datos, recetas, chat lateral, entrenamiento y preguntas a la red
   uso_red/                # paquete .zip (modelo + ficha), Predictor con avisos y UI pestaña 4
   datasets/               # CSV e imágenes que la app no descarga
   scripts/                # CLI de prueba, auto_tune, benchmarks y experimentos

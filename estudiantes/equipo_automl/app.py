@@ -34,6 +34,7 @@ import metrics
 from asistente.acciones import Accion, Receta, accion_para, aplicar_receta, consecuencia
 from asistente.chat import PRIORIDADES, contexto_sesion, describir_propuesta, responder
 from asistente.decision import revisar
+from asistente.entrenamiento import aconsejar_entrenamiento, formatear_consejo
 from asistente.perfil import Hallazgo
 from intake import run_intake
 from intake.context_loader import get_context
@@ -679,6 +680,39 @@ def improvement_kwargs(batch_norm, scheduler, grad_clip, class_weights, augment)
 # ---------------------------------------------------------------------------
 
 
+def sugerir_entrenamiento(bundle, prioridad=None):
+    """Calcula la TrainConfig propuesta (LLM o reglas) y prepara la tarjeta Aplicar/Descartar."""
+    if bundle is None:
+        raise gr.Error("Primero prepara los datos en la pestaña 1")
+    propuesta = aconsejar_entrenamiento(bundle, prioridad=prioridad)
+    return propuesta, gr.update(value=formatear_consejo(propuesta), visible=True), gr.update(visible=True)
+
+
+def aplicar_consejo_entrenamiento(propuesta):
+    """Llena los controles de la pestaña Entrenamiento con la propuesta confirmada."""
+    if not propuesta:
+        raise gr.Error("No hay una propuesta de configuración pendiente")
+    cfg = propuesta["config_dict"]
+    hp_values = (
+        cfg["learning_rate"],
+        cfg["batch_size"],
+        cfg["epochs"],
+        cfg["optimizer"],
+        cfg["weight_decay"],
+        ", ".join(map(str, cfg["hidden_layers"])),
+        cfg["dropout"],
+        cfg["patience"],
+        *improvement_values(cfg),
+    )
+    msg = "✅ **Configuración del asistente aplicada** a los controles. Revísala o pulsa **Entrenar**."
+    return (*hp_values, None, gr.update(visible=False), msg)
+
+
+def descartar_consejo_entrenamiento():
+    """Oculta la tarjeta del asesor sin modificar los controles actuales."""
+    return None, gr.update(visible=False)
+
+
 def loss_frame(history) -> pd.DataFrame:
     """Formato largo para gr.LinePlot. Sin historial devuelve ``None``: en Gradio 5.50 un plot que
     recibe un DataFrame vacío deja de redibujarse con las actualizaciones siguientes."""
@@ -1167,6 +1201,7 @@ def build_demo() -> gr.Blocks:
         enriq_state = gr.State(None)
         chat_prop_state = gr.State(None)
         prioridad_state = gr.State(None)
+        train_adv_state = gr.State(None)
         tab_state = gr.State("1 · Datos")
 
         gr.Markdown(INTRO)
@@ -1253,8 +1288,14 @@ def build_demo() -> gr.Blocks:
 
         with gr.Tab("2 · Entrenamiento") as tab_entrenamiento:
             tab_entrenamiento.select(lambda: "2 · Entrenamiento", None, tab_state)
+            with gr.Group(visible=False) as train_adv_box:
+                train_adv_md = gr.Markdown()
+                with gr.Row():
+                    train_adv_ok = gr.Button("Aplicar configuración", variant="primary")
+                    train_adv_no = gr.Button("Descartar")
             with gr.Row():
                 with gr.Column(scale=1):
+                    adv_btn = gr.Button("🧠 Sugerir configuración con el asistente", variant="secondary")
                     lr = gr.Number(value=DEFAULT_HPARAMS["learning_rate"], label="Learning rate")
                     batch = gr.Dropdown([8, 16, 32, 64, 128, 256], value=DEFAULT_HPARAMS["batch_size"], label="Batch size")
                     epochs = gr.Slider(1, 300, value=DEFAULT_HPARAMS["epochs"], step=1, label="Épocas máximas")
@@ -1373,7 +1414,11 @@ def build_demo() -> gr.Blocks:
             continue_intake,
             [intake_state, intake_sheet, intake_edits, intake_extra],
             load_outputs,
-        ).then(_ocultar_asistente, None, asist_reset).then(_ocultar_enriquecimiento, None, enriq_reset)
+        ).then(_ocultar_asistente, None, asist_reset).then(
+            _ocultar_enriquecimiento, None, enriq_reset
+        ).then(
+            lambda: (None, gr.update(visible=False)), None, [train_adv_state, train_adv_box]
+        )
         enriq_fuente.change(lambda f: gr.update(visible=f == "url_publica"), enriq_fuente, enriq_url)
         enriq_diag_btn.click(
             diagnosticar_enriquecimiento_ui,
@@ -1400,6 +1445,25 @@ def build_demo() -> gr.Blocks:
             prepare_data,
             [raw_state, target, task, exclude, seed, image_size, max_onehot, scaling, drop_dups, receta_state],
             [bundle_state, prep_md, report, dist],
+        ).then(
+            sugerir_entrenamiento,
+            [bundle_state, prioridad_state],
+            [train_adv_state, train_adv_md, train_adv_box],
+        )
+        adv_btn.click(
+            sugerir_entrenamiento,
+            [bundle_state, prioridad_state],
+            [train_adv_state, train_adv_md, train_adv_box],
+        )
+        train_adv_ok.click(
+            aplicar_consejo_entrenamiento,
+            [train_adv_state],
+            [*hp_outputs, train_adv_state, train_adv_box, train_status],
+        )
+        train_adv_no.click(
+            descartar_consejo_entrenamiento,
+            None,
+            [train_adv_state, train_adv_box],
         )
         eval_inputs = [bundle_state, result_state, hp_state, runs_state]
         eval_outputs = [eval_state, test_md, test_table, confusion, per_class, scatter, ckpt_file, runs_state, runs_table]
@@ -1442,6 +1506,7 @@ def build_demo() -> gr.Blocks:
         # Al cambiar de dataset, la prioridad, el modelo y los reportes anteriores dejan de valer.
         stale_outputs = [
             prioridad_state, chat_prop_state, prop_box, auto_prio_md,
+            train_adv_state, train_adv_box,
             bundle_state, result_state, hp_state, eval_state,
             prep_md, report, dist,
             test_md, test_table, confusion, per_class, scatter, ckpt_file,
@@ -1451,6 +1516,7 @@ def build_demo() -> gr.Blocks:
             oculto = gr.update(value=None, visible=False)
             return (
                 None, None, gr.update(visible=False), _prioridad_md(None),
+                None, gr.update(visible=False),
                 None, None, None, None,
                 "", None, None,
                 "Las métricas aparecen al terminar el entrenamiento.", None, oculto, oculto, oculto, None,

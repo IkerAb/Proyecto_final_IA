@@ -17,7 +17,7 @@ Validation.
 | Auto-Train y búsqueda de hiperparámetros | `busqueda.py`, `scripts/auto_tune.py`, `scripts/busqueda_hparams.py`, `scripts/benchmark_automl.py` | Integrante 2 / compartido | ✅ listo: Successive Halving, espacio adaptativo y prioridad |
 | Intake (revisión LLM local) | `intake/` | compartido (no toca `prepare_*`) | ✅ CSV/ZIP/texto/xlsx; Polars + Qwen/Ollama o mock |
 | Enriquecimiento externo opcional | `enriquecimiento/`, `scripts/enriquecer_csv.py` | Integrante 2 / opcional | ✅ Diagnóstico de relevancia, desambiguación de homónimos, anclaje anti-alucinación y caché |
-| Asistente de datos y preguntas | `asistente/` (`perfil.py`, `chat.py`, `preguntas_red.py`) | compartido | ✅ perfil, recetas, chat lateral y preguntas a la red |
+| Asistente de datos y preguntas | `asistente/` (`perfil.py`, `chat.py`, `entrenamiento.py`, `preguntas_red.py`) | compartido | ✅ perfil, recetas, chat lateral, consejo de entrenamiento y preguntas a la red |
 | Uso del modelo entrenado | `uso_red/` (`paquete.py`, `predictor.py`, `ui.py`) | compartido | ✅ paquete `.zip`, predicción con avisos y "¿qué pasaría si?" |
 
 **Coordinación:** `intake/` se cablea solo desde `app.py`. No modifica `data_manager.prepare_*` ni la
