@@ -11,6 +11,7 @@ import pytest
 import busqueda
 import data_manager as dm
 import enriquecimiento
+import metrics
 import trainer_engine as engine
 import ui_theme
 from uso_red import biblioteca
@@ -150,6 +151,18 @@ def test_sensitivity_from_table_y_pipeline_strip():
     )
     assert u_eval[2]["interactive"] is True and "step-done" in u_eval[2]["elem_classes"]
     assert "step-active" in u_eval[2]["elem_classes"]
+    assert "accuracy 95.0%" in u_eval[2]["value"]
+
+    assert metrics.format_metric("accuracy", 0.9617) == "96.2%"
+    assert metrics.format_metric("top3_accuracy", 0.9952) == "99.5%"
+    assert metrics.format_metric("rmse", 0.12345) == "0.1235"
+    df_sum = metrics.summary_rows({"accuracy": 0.9617, "f1_macro": 0.9609, "n_test": 209}, "classification")
+    assert df_sum.loc[df_sum["métrica"] == "accuracy", "valor"].iloc[0] == "96.2%"
+    ent_bib = biblioteca._entrada_desde_ficha(
+        {"metricas_test": {"principal": ["accuracy", 0.9617]}},
+        "m.zip",
+    )
+    assert ent_bib["metrica_txt"] == "accuracy = 96.2%"
 
     hero = ui_theme.render_launchpad_hero(n_saved=3, n_runs=7)
     assert "AutoML Harness" in hero and ">3<" in hero and ">7<" in hero
@@ -160,7 +173,7 @@ def test_sensitivity_from_table_y_pipeline_strip():
     sh_ready = ui_theme.render_stage_header(
         "PASO 03", "Test", "Ayuda", bundle=bundle, eval_res={"headline": ("accuracy", 0.95)}
     )
-    assert "TRAIN" in sh_ready and "accuracy 0.9500" in sh_ready
+    assert "TRAIN" in sh_ready and "accuracy 95.0%" in sh_ready
     crumb = ui_theme.render_view_breadcrumb("BIBLIOTECA", "Modelos", "Sub")
     assert "BIBLIOTECA" in crumb and "Modelos" in crumb
 

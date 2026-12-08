@@ -10,6 +10,7 @@ pestaña de Benchmarks con el historial de corridas.
 from __future__ import annotations
 
 import atexit
+import html
 import os
 import queue
 import shutil
@@ -507,6 +508,17 @@ def _ocultar_enriquecimiento():
     )
 
 
+WEB_SOURCE_CHOICES = [
+    ("Oxford · OWID (país/año)", "owid"),
+    ("Banco Mundial (país/año)", "worldbank"),
+    ("UCI (UC Irvine)", "uci"),
+    ("OpenML", "openml"),
+    ("Hugging Face", "huggingface"),
+    ("Wikipedia (ES/EN)", "wikipedia"),
+]
+WEB_SOURCE_DEFAULTS = ["owid", "worldbank", "uci", "openml", "huggingface"]
+
+
 def _ocultar_web():
     return (
         None,
@@ -516,10 +528,65 @@ def _ocultar_web():
     )
 
 
-def buscar_web_ui(modo: str, consulta_o_url: str):
-    """Busca datasets públicos en Hugging Face, OpenML, universidades (UCI/Oxford), Wikipedia o URL."""
+def _web_preview_html(
+    web_payload: dict[str, Any] | None, seleccionada: str | None, consulta: str | None = ""
+) -> str:
+    if not web_payload or not seleccionada or seleccionada not in web_payload:
+        return ""
+    info = web_payload[seleccionada]
+    gran = str(info.get("granularidad") or "registro")
+    gran_txt = (
+        "País / año (cada fila representa un país en un año)"
+        if gran == "pais"
+        else "Por registro individual (cada fila es una persona, objeto o transacción)"
+    )
+    fuente = str(info.get("fuente") or "Web")
+    filas = int(info.get("filas") or 0)
+    cols = int(info.get("columnas") or 0)
+    dims = f" · {filas:,}×{cols}" if filas > 0 and cols > 0 else ""
+    desc = str(info.get("descripcion") or "").strip()
+    desc_html = f'<p style="margin:0.35rem 0 0;color:#8A99B0;font-size:0.82rem;">{html.escape(desc)}</p>' if desc else ""
+    warn_html = ""
+    if enriquecimiento.consulta_pide_pais(consulta or "") and gran != "pais":
+        warn_html = ui_theme.render_alert(
+            ["Pediste datos por país, pero en este dataset cada fila es un caso individual."],
+            nivel="warn",
+        )
+    titulo_html = html.escape(str(info.get("titulo") or seleccionada))
+    url_raw = str(info.get("url") or "")
+    link_html = (
+        f' · <a href="{html.escape(url_raw)}" target="_blank" rel="noopener">ver ficha</a>'
+        if url_raw.startswith(("http://", "https://"))
+        else ""
+    )
+    return (
+        f'{warn_html}'
+        '<div class="harness-alert harness-alert--ok" style="background:rgba(18,23,33,0.9);'
+        'border-color:#283952;color:#F1F5F9;">'
+        f'<strong>{titulo_html}</strong> · {html.escape(fuente)}{dims}{link_html}'
+        f'<br><span style="color:#7DD3FC;font-size:0.82rem;">Unidad: {html.escape(gran_txt)}</span>'
+        f"{desc_html}"
+        "</div>"
+    )
+
+
+def buscar_web_ui(fuentes_o_modo: str | list[str] | None, consulta_o_url: str):
+    """Busca datasets públicos en OWID, Banco Mundial, UCI, OpenML, Hugging Face, Wikipedia o URL."""
+    texto_q = (consulta_o_url or "").strip()
+    es_url = texto_q.lower().startswith(("http://", "https://"))
     try:
-        items = enriquecimiento.buscar_datasets_web(consulta_o_url, modo=modo)
+        if isinstance(fuentes_o_modo, str):
+            items = enriquecimiento.buscar_datasets_web(texto_q, modo=fuentes_o_modo)
+        else:
+            sel = [str(x).strip() for x in (fuentes_o_modo or []) if str(x).strip()]
+            if not sel and not es_url:
+                return (
+                    None,
+                    ui_theme.render_alert(["Elige al menos una fuente para buscar."], nivel="missing"),
+                    gr.update(choices=[], value=None, visible=False),
+                    gr.update(visible=False),
+                )
+            items = enriquecimiento.buscar_datasets_web(texto_q, fuentes_sel=sel or None)
     except (ValueError, enriquecimiento.FuenteError) as exc:
         raise gr.Error(str(exc)) from exc
     if not items:
@@ -540,29 +607,31 @@ def buscar_web_ui(modo: str, consulta_o_url: str):
         fuente_lbl = str(meta.get("fuente") or "Web")
         if fuente_lbl not in fuentes_halladas:
             fuentes_halladas.append(fuente_lbl)
+        comun = {
+            "titulo": item["titulo"],
+            "url": item["url"],
+            "fuente": fuente_lbl,
+            "granularidad": item.get("granularidad", "registro"),
+            "descripcion": item.get("descripcion", ""),
+            "filas": item.get("filas", 0),
+            "columnas": item.get("columnas", 0),
+        }
         if isinstance(df_item, pd.DataFrame):
             csv_p = work / f"{item['id']}.csv"
             df_item.to_csv(csv_p, index=False, encoding="utf-8")
-            payload[item["id"]] = {
-                "path": str(csv_p),
-                "titulo": item["titulo"],
-                "url": item["url"],
-                "fuente": fuente_lbl,
-            }
+            payload[item["id"]] = {"path": str(csv_p), **comun}
         else:
-            payload[item["id"]] = {
-                "item": meta,
-                "titulo": item["titulo"],
-                "url": item["url"],
-                "fuente": fuente_lbl,
-            }
+            payload[item["id"]] = {"item": meta, **comun}
         choices.append((item["etiqueta"], item["id"]))
     primero = items[0]
-    resumen_fuentes = ", ".join(fuentes_halladas[:4])
+    resumen_fuentes = ", ".join(fuentes_halladas[:5])
+    gran_primero = "país/año" if primero.get("granularidad") == "pais" else "registro individual"
     md = (
         f"Encontré **{len(items)}** dataset(s) ({resumen_fuentes}). "
-        f"Mejor coincidencia: `{primero['titulo']}`. Elige uno e impórtalo."
+        f"Mejor coincidencia ({gran_primero}): `{primero['titulo']}`."
     )
+    if enriquecimiento.consulta_pide_pais(texto_q) and primero.get("granularidad") != "pais":
+        md += " _Aviso: pediste datos por país, pero la primera coincidencia es por registro individual._"
     return (
         payload,
         md,
@@ -592,7 +661,8 @@ def importar_tabla_web_ui(web_payload: dict[str, Any] | None, seleccionada: str 
         df.to_csv(path, index=False, encoding="utf-8")
 
     fuente = info.get("fuente") or "fuente pública"
-    nota = f"_Importado de {fuente}: [{info['titulo']}]({info['url']})_"
+    gran_txt = "cada fila = un país en un año" if info.get("granularidad") == "pais" else "cada fila = un caso individual"
+    nota = f"_Importado de {fuente} ({gran_txt}): [{info['titulo']}]({info['url']})_"
     return _preview_from_path(
         path,
         f"{info['titulo']} (web)",
@@ -853,9 +923,10 @@ def status_text(history, max_epochs: int, task: str, done: bool = False, result=
     last = history[-1]
     best = min(history, key=lambda h: h.val_loss)
     metric_name = "accuracy val" if task == "classification" else "RMSE val (estandarizado)"
+    metric_val = metrics.format_metric("accuracy" if task == "classification" else "rmse", last.val_metric)
     lines = [
         f"**Época {last.epoch}/{max_epochs}** · train loss `{last.train_loss:.4f}` · val loss `{last.val_loss:.4f}` · "
-        f"{metric_name} `{last.val_metric:.4f}`",
+        f"{metric_name} `{metric_val}`",
         f"Mejor época hasta ahora: **{best.epoch}** (val loss `{best.val_loss:.4f}`)",
     ]
     if done and result is not None:
@@ -1096,9 +1167,10 @@ def evaluate(bundle, result, hp, runs):
         return (gr.skip(),) * n_out
     res = metrics.evaluate_test(engine(), result.model, bundle)
     name, value = res["headline"]
+    val_txt = metrics.format_metric(name, value)
     is_clf = bundle.task == "classification"
     headline = (
-        f"### Test Set aislado ({res['n_test']} ejemplos) · {name} = **{value:.4f}**\n"
+        f"### Test Set aislado ({res['n_test']} ejemplos) · {name} = **{val_txt}**\n"
         "Evaluado una sola vez con los pesos de la mejor época según Validation; Test no participó "
         "en el entrenamiento, en el Early Stopping ni en el preprocesamiento."
     )
@@ -1126,7 +1198,7 @@ def evaluate(bundle, result, hp, runs):
         "mejor época": result.best_epoch,
         "early stop": "sí" if result.stopped_early else "no",
         "métrica test": name,
-        "valor": round(value, 4),
+        "valor": val_txt,
     }
     runs = [*(runs or []), run]
     _guardar_historial_corridas(runs)
@@ -1148,7 +1220,16 @@ def _cargar_historial_corridas() -> list[dict[str, Any]]:
         return []
     try:
         data = json.loads(RUNS_HISTORY_FILE.read_text(encoding="utf-8"))
-        return list(data) if isinstance(data, list) else []
+        rows = list(data) if isinstance(data, list) else []
+        for r in rows:
+            if (
+                isinstance(r, dict)
+                and str(r.get("métrica test") or "").lower() in metrics.PERCENT_METRICS
+                and isinstance(r.get("valor"), (int, float))
+                and 0.0 <= float(r["valor"]) <= 1.0
+            ):
+                r["valor"] = metrics.format_metric(str(r["métrica test"]), r["valor"])
+        return rows
     except (OSError, ValueError):
         return []
 
@@ -1341,6 +1422,19 @@ def _notify(msg: str) -> None:
         pass
 
 
+def _llm_estado_ui() -> dict[str, Any]:
+    from asistente import decision
+
+    if decision.resolve_provider() != "ollama":
+        return {
+            "servidor": False,
+            "modelo_listo": False,
+            "host": decision.ollama_host(),
+            "modelo": decision.ollama_model(),
+        }
+    return decision.ollama_estado()
+
+
 def _launchpad_updates(runs_count: int | None = None) -> tuple[str, str]:
     try:
         n_saved = len(biblioteca.listar_modelos(uso_red_ui._bib_dir()))
@@ -1354,7 +1448,11 @@ def _launchpad_updates(runs_count: int | None = None) -> tuple[str, str]:
     else:
         n_runs = int(runs_count)
 
-    hero_html = ui_theme.render_launchpad_hero(n_saved=n_saved, n_runs=n_runs)
+    hero_html = ui_theme.render_launchpad_hero(
+        n_saved=n_saved,
+        n_runs=n_runs,
+        llm_estado=_llm_estado_ui(),
+    )
     lib_badge = f"{n_saved} modelo(s) en disco" if n_saved else "Biblioteca vacía"
     hub_lib = ui_theme.render_hub_card(
         "REUTILIZAR O PREDECIR",
@@ -1476,13 +1574,14 @@ def _sync_nav_and_missing(
 
     if test_ready:
         m_name, m_val = eval_res["headline"]
+        m_txt = metrics.format_metric(m_name, m_val)
         origen = str((hp or {}).get("origen") or "manual")
         train_foot_html = ui_theme.render_alert(
-            [f"Listo ({origen}) · {m_name} en Test = {float(m_val):.4f}. Ya puedes avanzar a 3 · Test."],
+            [f"Listo ({origen}) · {m_name} en Test = {m_txt}. Ya puedes avanzar a 3 · Test."],
             nivel="ok",
         )
         test_foot_html = ui_theme.render_alert(
-            [f"Evaluación completada en Test aislado ({m_name} = {float(m_val):.4f})."],
+            [f"Evaluación completada en Test aislado ({m_name} = {m_txt})."],
             nivel="ok",
         )
     else:
@@ -1644,7 +1743,8 @@ def build_demo() -> gr.Blocks:
                                 ui_theme.render_option_tip(
                                     "Fuente de datos",
                                     "Dataset incluido trae ejemplos listos; Subir archivo acepta CSV/ZIP/Excel/JSON; "
-                                    "Buscar en la web consulta Hugging Face, OpenML, universidades (UCI / Oxford OWID), Wikipedia y URLs públicas.",
+                                    "Buscar en la web consulta Oxford · OWID, Banco Mundial, UCI, OpenML, Hugging Face y Wikipedia "
+                                    "(marca las fuentes que quieras; si pegas una URL https:// se detecta sola).",
                                 ),
                                 elem_classes=["tip-host"],
                                 padding=False,
@@ -1661,27 +1761,20 @@ def build_demo() -> gr.Blocks:
                                 load_btn = gr.Button("Cargar", variant="secondary", scale=1)
                             upload = gr.File(label="CSV, ZIP u otros (xlsx/tsv/json…)", file_types=_upload_file_types(), visible=False)
                             with gr.Group(visible=False) as web_panel:
-                                web_modo = gr.Radio(
-                                    [
-                                        ("Todas (HF · OpenML · Univ.)", "auto"),
-                                        ("Hugging Face", "huggingface"),
-                                        ("OpenML", "openml"),
-                                        ("Universidades (UCI · Oxford)", "universidades"),
-                                        ("Wikipedia (ES/EN)", "wikipedia"),
-                                        ("URL pública (CSV/HTML)", "url"),
-                                    ],
-                                    value="auto",
-                                    label="Dónde buscar",
-                                    elem_classes=["compact-radio"],
+                                web_modo = gr.CheckboxGroup(
+                                    WEB_SOURCE_CHOICES,
+                                    value=WEB_SOURCE_DEFAULTS,
+                                    label="Fuentes",
                                 )
                                 web_query = gr.Textbox(
                                     label="Tema o URL pública",
-                                    placeholder="Ej. enfermedades por país, diabetes, heart disease  o  https://...",
+                                    placeholder="Ej. obesidad por país, diabetes, heart disease  o  https://...",
                                     lines=1,
                                 )
                                 web_search_btn = gr.Button("Buscar datasets públicos", variant="secondary")
                                 web_status = gr.Markdown()
                                 web_tables_dd = gr.Dropdown(label="Datasets encontrados", choices=[], visible=False)
+                                web_preview_html = gr.HTML("", elem_classes=["compact-html"], padding=False)
                                 web_import_btn = gr.Button("Importar dataset seleccionado", variant="primary", visible=False)
                             with gr.Group(visible=False) as intake_panel:
                                 intake_md = gr.Markdown(visible=False)
@@ -1948,7 +2041,8 @@ def build_demo() -> gr.Blocks:
                     gr.HTML(
                         ui_theme.render_option_tip(
                             "Lectura de métricas",
-                            "En clasificación revisa Accuracy y F1 macro; en regresión revisa RMSE y R². "
+                            "En clasificación, Accuracy (0–100 %, más cerca de 100 % es mejor) mide el porcentaje de aciertos y "
+                            "F1 macro (0–1) equilibra clases desbalanceadas. En regresión, RMSE más bajo es mejor y R² más cerca de 1 es mejor. "
                             "El archivo .pt contiene los pesos del mejor epoch en Validation.",
                         ),
                         elem_classes=["tip-host"],
@@ -2154,7 +2248,10 @@ def build_demo() -> gr.Blocks:
                 _sync_nav_and_missing, nav_inputs, nav_outputs
             )
 
-        web_search_btn.click(buscar_web_ui, [web_modo, web_query], web_reset)
+        web_search_btn.click(buscar_web_ui, [web_modo, web_query], web_reset).then(
+            _web_preview_html, [web_state, web_tables_dd, web_query], web_preview_html
+        )
+        web_tables_dd.change(_web_preview_html, [web_state, web_tables_dd, web_query], web_preview_html)
         web_import_btn.click(
             importar_tabla_web_ui,
             [web_state, web_tables_dd],
@@ -2323,6 +2420,8 @@ def build_demo() -> gr.Blocks:
         )
         if getattr(uso_sync_fn, "refresh_bib", None):
             demo.load(*uso_sync_fn.refresh_bib)
+        if uso_gancho:
+            demo.load(*uso_gancho)
     return demo
 
 

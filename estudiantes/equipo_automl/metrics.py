@@ -145,6 +145,21 @@ def confusion_frame(cm: np.ndarray, class_names: Sequence[str]) -> pd.DataFrame:
     return df
 
 
+PERCENT_METRICS = frozenset({"accuracy", "top3_accuracy"})
+
+
+def format_metric(name: str, value: Any) -> str:
+    """Formatea una métrica para la UI (accuracy/top-k en %, el resto con 4 decimales)."""
+    if value is None:
+        return "—"
+    val = float(value)
+    if np.isnan(val):
+        return "—"
+    if str(name).lower() in PERCENT_METRICS:
+        return f"{val * 100:.1f}%"
+    return f"{val:.4f}"
+
+
 def summary_rows(res: dict[str, Any], task: str) -> pd.DataFrame:
     """Tabla compacta de métricas para mostrar en la UI."""
     if task == "classification":
@@ -152,4 +167,9 @@ def summary_rows(res: dict[str, Any], task: str) -> pd.DataFrame:
     else:
         keys = ["mae", "rmse", "r2", "error_mediano", "sesgo"]
     keys = [k for k in keys if k in res and not (isinstance(res[k], float) and np.isnan(res[k]))]
-    return pd.DataFrame({"métrica": keys + ["n_test"], "valor": [round(res[k], 4) for k in keys] + [res["n_test"]]})
+    return pd.DataFrame(
+        {
+            "métrica": keys + ["n_test"],
+            "valor": [format_metric(k, res[k]) for k in keys] + [str(int(res["n_test"]))],
+        }
+    )

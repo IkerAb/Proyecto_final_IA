@@ -13,13 +13,26 @@ import gradio as gr
 import pandas as pd
 
 import ui_theme
-from asistente import significados
-from asistente.preguntas_red import _fmt, responder, saludo
+from asistente import decision, significados
+from asistente.preguntas_red import _fmt, ejemplos_preguntas, responder, saludo
 from uso_red.ui import _bib_dir
 
 COLUMNAS_TABLA = ["dato", "valores", "qué significa"]
 
 CASO_VACIO: dict[str, Any] = {"caso": {}, "modelo": None}
+
+
+def _llm_status_html() -> str:
+    if decision.resolve_provider() != "ollama":
+        estado = {
+            "servidor": False,
+            "modelo_listo": False,
+            "host": decision.ollama_host(),
+            "modelo": decision.ollama_model(),
+        }
+    else:
+        estado = decision.ollama_estado()
+    return ui_theme.render_llm_status(estado, compact=False)
 
 
 def describir_caso(caso: dict[str, Any]) -> str:
@@ -92,20 +105,29 @@ def guardar_significados(tabla: pd.DataFrame, predictor: Any) -> str:
 def construir(predictor_state: gr.State) -> tuple:
     """Crea la caja y devuelve ``(fn, entradas, salidas)`` para refrescarla al cargar un modelo."""
     estado = gr.State(dict(CASO_VACIO))
-    with gr.Accordion("Pregúntale a tu modelo (chat en lenguaje natural)", open=False, elem_classes=["compact-accordion"]):
+    with gr.Accordion("Pregúntale a tu modelo", open=False, elem_classes=["compact-accordion"]):
         gr.HTML(
             ui_theme.render_section_tip(
                 "Pregúntale a tu modelo",
-                "Escribe un caso con tus palabras. Qwen extrae las columnas, la red PyTorch predice y "
-                "luego se explica el resultado. Puedes seguir con «¿y si…?» para cambiar un dato.",
+                "Responde 3 tipos de preguntas sobre ESTE modelo: predecir un caso, comparar grupos "
+                "(con cifras reales de Train y lo que aprendió la red) y qué pasa si cambias un dato. "
+                "No es un buscador general: solo conoce las columnas con que se entrenó.",
             ),
             elem_classes=["tip-host"],
             padding=False,
         )
+        llm_pill = gr.HTML(_llm_status_html(), elem_classes=["compact-html"], padding=False)
         chat = gr.Chatbot(value=[{"role": "assistant", "content": saludo(None)}], type="messages", height=280,
                           show_label=False)
+        with gr.Row(elem_classes=["btn-row"]):
+            ex_btns = [
+                gr.Button("Predecir caso", size="sm", visible=False),
+                gr.Button("Comparar grupos", size="sm", visible=False),
+                gr.Button("¿Cómo influye un dato?", size="sm", visible=False),
+            ]
+        ex_prompts_state = gr.State(["", "", ""])
         with gr.Row():
-            caja = gr.Textbox(placeholder="Ej.: una flor con pétalo de 5 cm de largo, ¿qué especie es?",
+            caja = gr.Textbox(placeholder="Carga un modelo arriba para preguntar sobre sus columnas…",
                               show_label=False, scale=5, lines=1)
             boton = gr.Button("Preguntar", variant="primary", scale=1)
         with gr.Row():
@@ -128,12 +150,33 @@ def construir(predictor_state: gr.State) -> tuple:
     guardar_btn.click(guardar_significados, [tabla, predictor_state], nota)
 
     entradas, salidas = [caja, chat, estado, predictor_state], [chat, caja, estado, caso_md]
-    boton.click(enviar, entradas, salidas)
-    caja.submit(enviar, entradas, salidas)
-    reiniciar = (
-        lambda p: ([{"role": "assistant", "content": saludo(p)}], {"caso": {}, "modelo": id(p) if p else None},
-                   describir_caso({}))
-    )
-    nuevo.click(reiniciar, predictor_state, [chat, estado, caso_md])
+    boton.click(enviar, entradas, salidas).then(lambda: _llm_status_html(), None, llm_pill)
+    caja.submit(enviar, entradas, salidas).then(lambda: _llm_status_html(), None, llm_pill)
+    for idx, btn in enumerate(ex_btns):
+        btn.click(
+            lambda prompts, i=idx: prompts[i] if prompts and i < len(prompts) else "",
+            ex_prompts_state,
+            caja,
+        ).then(enviar, entradas, salidas).then(lambda: _llm_status_html(), None, llm_pill)
+
+    def reiniciar(p: Any):
+        esquema = p.esquema() if p is not None and getattr(p, "tipo", None) == "tabular" else None
+        ejs = ejemplos_preguntas(esquema)
+        prompts = [txt for _, txt in ejs]
+        visible = esquema is not None
+        ph = f"Ej.: {prompts[0]}  o  {prompts[1]}" if visible else "Carga un modelo arriba para preguntar sobre sus columnas…"
+        btn_updates = [gr.update(value=f"{lbl}: {txt}", visible=visible) for lbl, txt in ejs]
+        return (
+            [{"role": "assistant", "content": saludo(p)}],
+            {"caso": {}, "modelo": id(p) if p else None},
+            describir_caso({}),
+            _llm_status_html(),
+            gr.update(placeholder=ph),
+            prompts,
+            *btn_updates,
+        )
+
+    out_reiniciar = [chat, estado, caso_md, llm_pill, caja, ex_prompts_state, *ex_btns]
+    nuevo.click(reiniciar, predictor_state, out_reiniciar)
     al_cargar = lambda p: (*reiniciar(p), tabla_significados(p), "", "")
-    return al_cargar, predictor_state, [chat, estado, caso_md, tabla, documentacion, nota]
+    return al_cargar, predictor_state, [*out_reiniciar, tabla, documentacion, nota]

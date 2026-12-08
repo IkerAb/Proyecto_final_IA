@@ -63,10 +63,13 @@ class Trial:
     score: float = float("nan")
     scoring: str = "val_loss"
     round: int = 1
+    task: str = ""
 
     def row(self) -> dict[str, Any]:
         hp = self.hparams
         shown_metric = self.score if self.scoring != "val_loss" and not math.isnan(self.score) else self.val_metric
+        is_acc_metric = self.scoring == "val_loss" and self.task == "classification" and not math.isnan(shown_metric)
+        metric_cell: Any = f"{shown_metric * 100:.1f}%" if is_acc_metric else round(shown_metric, 4)
         return {
             "intento": self.number,
             "ronda": self.round,
@@ -81,7 +84,7 @@ class Trial:
             "épocas": self.epochs_run,
             "mejor época": self.best_epoch,
             "val loss": round(self.best_val_loss, 4),
-            "val métrica": round(shown_metric, 4),
+            "val métrica": metric_cell,
             "segundos": round(self.seconds, 1),
         }
 
@@ -346,6 +349,7 @@ def random_search(
                 score=score,
                 scoring=effective_scoring,
                 round=1,
+                task=bundle.task,
             )
             trials.append(trial)
             if best is None or _better(trial, best, effective_scoring):
@@ -508,6 +512,7 @@ def successive_halving(
                     score=score,
                     scoring=effective_scoring,
                     round=round_num,
+                    task=bundle.task,
                 )
                 all_trials.append(trial)
                 current_entries.append((trial, result, ckpt, hp_cand))

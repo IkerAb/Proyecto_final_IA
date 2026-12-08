@@ -87,11 +87,16 @@ def _entrada_desde_ficha(
 ) -> dict[str, Any]:
     mt = ficha.get("metricas_test") or {}
     principal = mt.get("principal") or []
-    metrica_txt = (
-        f"{principal[0]} = {_fmt(principal[1])}"
-        if isinstance(principal, (list, tuple)) and len(principal) == 2 and principal[1] is not None
-        else "sin evaluar"
-    )
+    if isinstance(principal, (list, tuple)) and len(principal) == 2 and principal[1] is not None:
+        m_name = str(principal[0])
+        m_val = (
+            f"{float(principal[1]) * 100:.1f}%"
+            if m_name.lower() in ("accuracy", "top3_accuracy")
+            else _fmt(principal[1])
+        )
+        metrica_txt = f"{m_name} = {m_val}"
+    else:
+        metrica_txt = "sin evaluar"
     creado = str(ficha.get("creado") or datetime.now().isoformat(timespec="seconds"))
     return {
         "id": entry_id or Path(archivo).stem,

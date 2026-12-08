@@ -43,6 +43,27 @@ La imagen fija la versión de Python, instala torch CPU y dependencias con versi
 copia los datasets (la app no descarga nada) y **corre las pruebas durante el build**. La app
 corre con un usuario sin privilegios (UID 1000) y tiene `HEALTHCHECK`.
 
+### Asistente IA local (Qwen + Ollama)
+
+`docker compose up --build` levanta automáticamente tres servicios (`ollama`, `ollama-pull` y
+`automl`) para que el asistente conversacional funcione sin APIs externas ni configuración extra:
+
+- **Primera ejecución:** `ollama-pull` descarga `qwen2.5:3b` (~2 GB) una sola vez en el volumen
+  persistente `ollama_models`. La interfaz web arranca de inmediato en modo básico por reglas y
+  cambia automáticamente a Qwen en cuanto termina la descarga.
+- **Requisitos de RAM y tamaño del modelo:** `qwen2.5:3b` corre en CPU en cualquier laptop con
+  al menos **8 GB de RAM** (~4 GB libres). Si tienes 16 GB+ y quieres respuestas más ricas:
+  ```bash
+  INTAKE_LLM_MODEL=qwen2.5:7b docker compose up
+  ```
+- **Aceleración por GPU NVIDIA (opcional):**
+  ```bash
+  docker compose -f docker-compose.yml -f docker-compose.gpu.yml up
+  ```
+- **Usar un Ollama ya instalado en tu computadora o desactivar el LLM:**
+  - Apuntar al Ollama nativo del host: `OLLAMA_HOST=http://host.docker.internal:11434`
+  - Forzar modo reglas sin LLM: `INTAKE_LLM_PROVIDER=mock docker compose up automl`
+
 ### Local
 
 ```bash

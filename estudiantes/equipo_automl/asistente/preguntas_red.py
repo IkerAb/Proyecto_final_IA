@@ -32,7 +32,7 @@ from typing import Any
 from asistente import decision
 from asistente.decision import numeros_permitidos, numeros_verificados
 
-INTENCIONES = ("predecir", "recorrer", "explicar_modelo", "otro")
+INTENCIONES = ("predecir", "recorrer", "comparar", "explicar_modelo", "otro")
 MAX_COLUMNAS = 120  # el contexto de Qwen crece con el tamaño del pedido
 MAX_TURNOS_HISTORIAL = 4
 MAX_TOKENS_INTERPRETAR = 1600  # tope; se ajusta al número de columnas
@@ -63,13 +63,15 @@ SISTEMA_INTERPRETAR = (
     "Devuelve:\n"
     "- intencion: 'predecir' si describe un caso, pide una predicción o cambia un dato del caso ('¿y si…?'); "
     "'recorrer' si pregunta cómo cambia la respuesta según un dato en general ('¿cómo influye la edad?'); "
+    "'comparar' si compara grupos o pregunta qué categoría/rango tiene más o menos de un resultado ('¿qué género tiene más obesidad?'); "
     "'explicar_modelo' si pregunta qué predice el modelo o qué tan bueno es; 'otro' para lo demás.\n"
     "- datos: una entrada SOLO por cada dato que dice ESTE mensaje. Si el mensaje no habla de una columna, "
     "NO la incluyas; no copies el caso_actual ni inventes valores típicos.\n"
     "  cita: las palabras EXACTAS del mensaje de donde sale el dato, copiadas tal cual, lo más cortas posible.\n"
     "  columna: nombre exacto. valor: en las unidades de la columna (mira rango_visto) y, en categorías, "
     "la opción de la lista que corresponda.\n"
-    "- columna: para 'recorrer', la columna de la que pregunta; si no, null.\n"
+    "- columna: para 'recorrer' o 'comparar', la columna de la que pregunta; si no, null.\n"
+    "- clases_objetivo: para 'comparar', lista de clases objetivo mencionadas; si no, [].\n"
     "Cada cita habla de una sola cosa: 'no hago dieta' no dice nada sobre otras columnas.\n"
     "Ejemplo (columnas Smoker yes/no, Pet yes/no, Height en metros, Sex Female/Male): "
     "'soy hombre, mido 172 cm y no fumo' → datos: [{cita 'hombre', columna Sex, valor Male}, "
@@ -126,6 +128,34 @@ def ejemplo_de_pregunta(esquema: dict[str, Any]) -> str:
     return f"«con {', '.join(partes)}, ¿qué {objetivo} tendría?»" if partes else "«¿qué respondería para este caso?»"
 
 
+def ejemplos_preguntas(esquema: dict[str, Any] | None) -> list[tuple[str, str]]:
+    """Devuelve 3 ejemplos adaptados al modelo cargado: predecir, comparar y qué pasaría si."""
+    if not esquema or not esquema.get("entradas"):
+        return [
+            ("Predecir caso", "Carga primero un modelo para probar un caso."),
+            ("Comparar grupos", "Carga primero un modelo para comparar grupos."),
+            ("¿Cómo influye un dato?", "Carga primero un modelo para variar una entrada."),
+        ]
+    entradas = esquema["entradas"]
+    pred_txt = ejemplo_de_pregunta(esquema).strip("«»")
+    cat = next((e for e in entradas if e.get("tipo") == "categoria"), entradas[0])
+    num = next((e for e in entradas if e.get("tipo") == "numerica"), entradas[0])
+    clases = list(esquema.get("clases") or [])
+    objetivo = str(esquema.get("objetivo") or "el objetivo")
+    if clases:
+        obes = [c for c in clases if "obes" in _norm(c)]
+        cls_ej = "obesidad" if obes else str(clases[-1])
+        cmp_txt = f"¿Cuál {cat['nombre']} tiene más {cls_ej}?"
+    else:
+        cmp_txt = f"¿Cuál {cat['nombre']} tiene mayor {objetivo}?"
+    sim_txt = f"¿Cómo cambia según {num['nombre']}?"
+    return [
+        ("Predecir caso", pred_txt),
+        ("Comparar grupos", cmp_txt),
+        ("¿Cómo influye un dato?", sim_txt),
+    ]
+
+
 def saludo(predictor: Any) -> str:
     if predictor is None:
         return "Carga un modelo arriba y luego cuéntame el caso con tus palabras."
@@ -133,8 +163,14 @@ def saludo(predictor: Any) -> str:
         return "Este modelo es de imágenes: usa el formulario de imagen de abajo."
     esquema = predictor.esquema()
     nombres = ", ".join(e["nombre"] for e in esquema["entradas"])
-    return (f"Cuéntame el caso con tus palabras y le pregunto a la red. Por ejemplo: {ejemplo_de_pregunta(esquema)}\n\n"
-            f"Datos que usa el modelo: {nombres}. Lo que no me digas lo relleno con un valor típico y te aviso.")
+    ejs = ejemplos_preguntas(esquema)
+    return (
+        f"Puedo ayudarte con **3 tipos de preguntas** sobre este modelo ({nombres}):\n"
+        f"- **Predecir un caso:** «{ejs[0][1]}»\n"
+        f"- **Comparar grupos (Train + red):** «{ejs[1][1]}»\n"
+        f"- **Variar un dato:** «{ejs[2][1]}»\n\n"
+        "Lo que no indiques al predecir se rellena con un valor típico de Train."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -142,7 +178,7 @@ def saludo(predictor: Any) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _esquema_interpretar(entradas: list[dict[str, Any]]) -> dict[str, Any]:
+def _esquema_interpretar(entradas: list[dict[str, Any]], clases: list[str] | None = None) -> dict[str, Any]:
     nombres = [e["nombre"] for e in entradas]
     dato = {
         "type": "object",
@@ -153,11 +189,17 @@ def _esquema_interpretar(entradas: list[dict[str, Any]]) -> dict[str, Any]:
         },
         "required": ["cita", "columna", "valor"],
     }
+    extra_cls: dict[str, Any] = (
+        {"type": "array", "items": {"type": "string", "enum": list(clases)}}
+        if clases
+        else {"type": "array", "items": {"type": "string"}}
+    )
     return {
         "type": "object",
         "properties": {
             "intencion": {"type": "string", "enum": list(INTENCIONES)},
             "columna": {"type": ["string", "null"], "enum": [*nombres, None]},
+            "clases_objetivo": extra_cls,
             "datos": {"type": "array", "items": dato, "maxItems": len(nombres)},
         },
         "required": ["intencion", "columna", "datos"],
@@ -181,15 +223,18 @@ def _describir_entradas(entradas: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def interpretar_con_qwen(mensaje: str, entradas: list[dict[str, Any]], caso: dict[str, Any],
-                         historial: list[dict[str, Any]] | None) -> dict[str, Any]:
+                         historial: list[dict[str, Any]] | None, clases: list[str] | None = None) -> dict[str, Any]:
     previos = [m for m in (historial or []) if m.get("role") == "user"][-MAX_TURNOS_HISTORIAL:]
-    user = json.dumps({
+    payload_user: dict[str, Any] = {
         "datos_que_pide": _describir_entradas(entradas),
         "caso_actual": caso,
         "conversacion_previa": [str(m.get("content"))[:300] for m in previos],
         "mensaje": mensaje[:1000],
-    }, ensure_ascii=False, default=str)
-    out, _ = decision._llamar_ollama(SISTEMA_INTERPRETAR, user, _esquema_interpretar(entradas),
+    }
+    if clases:
+        payload_user["clases_del_objetivo"] = list(clases)
+    user = json.dumps(payload_user, ensure_ascii=False, default=str)
+    out, _ = decision._llamar_ollama(SISTEMA_INTERPRETAR, user, _esquema_interpretar(entradas, clases),
                                      max_tokens=min(MAX_TOKENS_INTERPRETAR, 200 + 40 * len(entradas)))
     if not isinstance(out, dict) or not out:
         return {}
@@ -199,15 +244,98 @@ def interpretar_con_qwen(mensaje: str, entradas: list[dict[str, Any]], caso: dic
         if isinstance(d, dict) and d.get("columna") not in valores:
             valores[d.get("columna")] = d.get("valor")
             citas[d.get("columna")] = str(d.get("cita") or "")
-    return {"intencion": out.get("intencion"), "columna": out.get("columna"), "valores": valores, "citas": citas}
+    return {
+        "intencion": out.get("intencion"),
+        "columna": out.get("columna"),
+        "clases_objetivo": out.get("clases_objetivo") or [],
+        "valores": valores,
+        "citas": citas,
+    }
 
 
 _RECORRER = re.compile(r"como (cambia|influye|afecta|varia)|segun|depende|influye|afecta")
+_COMPARAR = re.compile(
+    r"\bcual(?:es)?\b.*\b(?:mas|menos|mayor|menor)\b|"
+    r"\bcompar|"
+    r"\bquien(?:es)?\b.*\b(?:mas|menos|mayor|menor)\b|"
+    r"\b(?:mas|menos)\s+(?:probable|propens|riesgo|casos|frecuente)|"
+    r"\b(?:a\s+)?que\s+\w+(?:\s+\w+)?\s+(?:tiene|tienen|hay|presenta|presentan)\s+(?:mas|menos|mayor|menor)\b"
+)
 _MODELO = re.compile(r"que tan (bueno|confiable|seguro)|que predice|que hace el modelo|acierta|precision")
 
+_ALIAS_COLUMNAS: dict[str, tuple[str, ...]] = {
+    "genero": ("gender", "sex", "genero", "sexo"),
+    "sexo": ("sex", "gender", "sexo", "genero"),
+    "edad": ("age", "edad", "anos"),
+    "peso": ("weight", "peso", "mass"),
+    "altura": ("height", "altura", "estatura"),
+    "estatura": ("height", "estatura", "altura"),
+    "pais": ("country", "entity", "nation", "pais"),
+    "paises": ("country", "entity", "nation", "pais"),
+    "ano": ("year", "ano", "anio"),
+    "anio": ("year", "anio", "ano"),
+    "ingreso": ("income", "salary", "ingreso", "salario", "pib", "gdp"),
+    "ingresos": ("income", "salary", "ingreso", "salario", "pib", "gdp"),
+    "salario": ("salary", "income", "salario", "ingreso"),
+    "fuma": ("smoke", "smoker", "smoking", "fuma"),
+    "fumador": ("smoke", "smoker", "smoking", "fuma"),
+    "region": ("region", "area", "zone"),
+    "transporte": ("trans", "mtrans", "transport", "transporte"),
+}
 
-def interpretar_con_reglas(mensaje: str, entradas: list[dict[str, Any]]) -> dict[str, Any]:
-    """Respaldo sin LLM: «columna = 5», «columna 5», «columna: 5» y categorías escritas tal cual."""
+_CLASES_ES_ALIAS: dict[str, tuple[str, ...]] = {
+    "sobrepeso": ("overweight",),
+    "obesidad": ("obes",),
+    "obeso": ("obes",),
+    "obesa": ("obes",),
+    "obesos": ("obes",),
+    "normal": ("normal",),
+    "saludable": ("normal",),
+    "insuficiente": ("insufficient", "under"),
+    "delgado": ("insufficient", "under"),
+    "delgada": ("insufficient", "under"),
+    "bajo": ("insufficient", "under"),
+}
+
+
+def _resolver_columna(texto_norm: str, entradas: list[dict[str, Any]]) -> str | None:
+    por_norm = {_norm(e["nombre"]): e["nombre"] for e in entradas}
+    for n_col, orig in por_norm.items():
+        if re.search(rf"\b{re.escape(n_col)}\b", texto_norm):
+            return orig
+    toks = [t for t in texto_norm.split() if len(t) >= 3]
+    for tok in toks:
+        cands = _ALIAS_COLUMNAS.get(tok, (tok,) if len(tok) >= 4 else ())
+        for cand in cands:
+            for n_col, orig in por_norm.items():
+                if cand == n_col or (len(cand) >= 4 and cand in n_col):
+                    return orig
+    return None
+
+
+def _clases_mencionadas(texto_norm: str, clases: list[str] | None) -> list[str]:
+    if not clases:
+        return []
+    toks = [t for t in re.split(r"[^a-z0-9]+", texto_norm) if t]
+    stems: list[str] = []
+    for tok in toks:
+        if tok in _CLASES_ES_ALIAS:
+            stems.extend(_CLASES_ES_ALIAS[tok])
+        elif len(tok) >= 4 and tok not in {"cual", "cuales", "como", "tiene", "tienen", "para", "sobre", "menos", "mayor", "menor"}:
+            stems.append(tok[:4])
+            stems.append(tok)
+    elegidas: list[str] = []
+    for c in clases:
+        cn = _norm(c)
+        if any(st in cn for st in stems) or (len(cn) >= 2 and re.search(rf"\b{re.escape(cn)}\b", texto_norm)):
+            elegidas.append(c)
+    return elegidas
+
+
+def interpretar_con_reglas(
+    mensaje: str, entradas: list[dict[str, Any]], clases: list[str] | None = None
+) -> dict[str, Any]:
+    """Respaldo sin LLM: reglas para predecir, recorrer y comparar grupos (con alias ES↔EN)."""
     texto = _norm(mensaje)
     valores: dict[str, Any] = {}
     mencionadas = []
@@ -228,8 +356,17 @@ def interpretar_con_reglas(mensaje: str, entradas: list[dict[str, Any]]) -> dict
             m = re.search(rf"\b{re.escape(nombre)}\b\D{{0,15}}(\d{{4}}-\d{{1,2}}-\d{{1,2}})", texto)
             if m:
                 valores[e["nombre"]] = m.group(1)
-    if _RECORRER.search(texto) and mencionadas:
-        return {"intencion": "recorrer", "columna": mencionadas[0], "valores": valores}
+
+    col_resuelta = mencionadas[0] if mencionadas else _resolver_columna(texto, entradas)
+    if _COMPARAR.search(texto):
+        return {
+            "intencion": "comparar",
+            "columna": col_resuelta,
+            "clases_objetivo": _clases_mencionadas(texto, clases),
+            "valores": valores,
+        }
+    if _RECORRER.search(texto) and col_resuelta:
+        return {"intencion": "recorrer", "columna": col_resuelta, "valores": valores}
     if _MODELO.search(texto) and not valores:
         return {"intencion": "explicar_modelo", "columna": None, "valores": {}}
     return {"intencion": "predecir" if valores else "otro", "columna": None, "valores": valores}
@@ -427,16 +564,17 @@ def responder(mensaje: str, predictor: Any, caso: dict[str, Any] | None = None,
 
     esquema = predictor.esquema()
     entradas = esquema["entradas"][:MAX_COLUMNAS]
+    clases = list(esquema.get("clases") or [])
     usar_qwen = _usa_qwen()
     meta: dict[str, Any] = {"provider": "ollama" if usar_qwen else "reglas"}
     interp: dict[str, Any] = {}
     if usar_qwen:
         try:
-            interp = interpretar_con_qwen(mensaje, entradas, caso, historial)
+            interp = interpretar_con_qwen(mensaje, entradas, caso, historial, clases)
         except Exception as exc:  # noqa: BLE001
             meta = {"provider": "reglas", "error": type(exc).__name__}
     if not interp:
-        interp = interpretar_con_reglas(mensaje, entradas)
+        interp = interpretar_con_reglas(mensaje, entradas, clases)
     citas = interp.get("citas")  # solo las trae Qwen
     valores, descartados = _aterrizar(interp.get("valores") or {}, mensaje, entradas, citas)
     if descartados:
@@ -450,10 +588,44 @@ def responder(mensaje: str, predictor: Any, caso: dict[str, Any] | None = None,
 
         return {"respuesta": describir(predictor), "caso": caso, "intencion": intencion, "llm": meta}
 
+    if intencion == "comparar":
+        nombres = [e["nombre"] for e in entradas]
+        columna = interp.get("columna")
+        if columna not in nombres:
+            columna = _resolver_columna(_norm(mensaje), entradas)
+        if not columna:
+            return {
+                "respuesta": f"¿Sobre qué columna quieres comparar grupos? Puedo comparar: {', '.join(nombres)}.",
+                "caso": caso,
+                "intencion": intencion,
+                "llm": meta,
+            }
+        clases_cand = [c for c in (interp.get("clases_objetivo") or []) if c in clases]
+        if not clases_cand and clases:
+            clases_cand = _clases_mencionadas(_norm(mensaje), clases)
+        if clases and not clases_cand:
+            if len(clases) == 2:
+                clases_cand = [clases[1]]
+            else:
+                return {
+                    "respuesta": f"¿Qué resultado quieres comparar para «{columna}»? Opciones: {', '.join(clases)}.",
+                    "caso": caso,
+                    "intencion": intencion,
+                    "llm": meta,
+                }
+        try:
+            res_cmp = predictor.comparar_grupos(columna, clases_cand or None)
+        except ValueError as exc:
+            return {"respuesta": str(exc), "caso": caso, "intencion": intencion, "llm": meta}
+        texto_cmp = predictor.resumir_comparacion(res_cmp, clases_cand or None)
+        return {"respuesta": texto_cmp, "caso": caso, "intencion": intencion, "llm": meta}
+
     if intencion == "recorrer":
         columna = interp.get("columna")
         nombres = [e["nombre"] for e in entradas]
         if columna not in nombres:
+            columna = _resolver_columna(_norm(mensaje), entradas)
+        if not columna:
             return {"respuesta": f"¿De qué dato quieres ver el efecto? Puedo recorrer: {', '.join(nombres)}.",
                     "caso": caso, "intencion": intencion, "llm": meta}
         caso = {**caso, **valores}
@@ -467,7 +639,7 @@ def responder(mensaje: str, predictor: Any, caso: dict[str, Any] | None = None,
         return {"respuesta": f"{texto}\n\n{NOTA_CAUSA}", "caso": caso, "intencion": intencion, "llm": meta}
 
     if intencion == "otro" or (not valores and not caso):
-        return {"respuesta": "No encontré datos del caso en tu mensaje. " + saludo(predictor),
+        return {"respuesta": "No encontré datos ni una comparación clara en tu mensaje. " + saludo(predictor),
                 "caso": caso, "intencion": "otro", "llm": meta}
 
     antes = predictor.predecir(caso) if caso and valores else None

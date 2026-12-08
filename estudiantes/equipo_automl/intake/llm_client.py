@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -80,6 +81,80 @@ def opciones_contexto(system: str, user: str, max_tokens: int) -> dict[str, int]
     return {"num_ctx": next((n for n in CONTEXTOS_GRANDES if necesarios <= n), CONTEXTOS_GRANDES[-1])}
 
 
+_ESTADO_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_ESTADO_TTL_S = 10.0
+
+
+def reset_estado_cache() -> None:
+    """Limpia la caché de disponibilidad de Ollama (útil en pruebas)."""
+    _ESTADO_CACHE.clear()
+
+
+def ollama_host() -> str:
+    """Host de Ollama: prioriza ``OLLAMA_HOST`` (añadiendo ``http://`` si falta) sobre ``context.json``."""
+    raw = (os.environ.get("OLLAMA_HOST") or "").strip()
+    if raw:
+        if not raw.startswith(("http://", "https://")):
+            raw = f"http://{raw}"
+        return raw.rstrip("/")
+    llm = get_context().get("llm") or {}
+    return str(llm.get("ollama_host") or "http://127.0.0.1:11434").strip().rstrip("/")
+
+
+def ollama_model() -> str:
+    """Modelo Ollama activo: prioriza ``INTAKE_LLM_MODEL`` sobre ``context.json`` (por defecto ``qwen2.5:3b``)."""
+    env_model = (os.environ.get("INTAKE_LLM_MODEL") or "").strip()
+    if env_model:
+        return env_model
+    llm = get_context().get("llm") or {}
+    return str(llm.get("model") or "qwen2.5:3b").strip()
+
+
+def _modelo_en_tags(modelo: str, tags: list[Any]) -> bool:
+    target = (modelo or "").strip().lower()
+    if not target:
+        return False
+    for item in tags or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("model") or "").strip().lower()
+        if not name:
+            continue
+        if name == target or name == f"{target}:latest":
+            return True
+        if ":" not in target and name.startswith(f"{target}:"):
+            return True
+    return False
+
+
+def ollama_estado(timeout: float = 1.5, *, force: bool = False) -> dict[str, Any]:
+    """Consulta ``/api/tags`` con caché de 10 s y reporta si el servidor y el modelo están listos."""
+    host = ollama_host()
+    modelo = ollama_model()
+    key = (host, modelo)
+    now = time.monotonic()
+    if not force:
+        cached = _ESTADO_CACHE.get(key)
+        if cached and (now - cached[0]) < _ESTADO_TTL_S:
+            return dict(cached[1])
+    servidor = False
+    modelo_listo = False
+    try:
+        with urllib.request.urlopen(f"{host}/api/tags", timeout=timeout) as resp:
+            if int(getattr(resp, "status", 200)) == 200:
+                servidor = True
+                raw_bytes = resp.read() if hasattr(resp, "read") else b"{}"
+                text = raw_bytes.decode("utf-8", errors="ignore") if isinstance(raw_bytes, (bytes, bytearray)) else str(raw_bytes)
+                payload = json.loads(text) if text.strip() else {}
+                modelo_listo = _modelo_en_tags(modelo, payload.get("models") or [])
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        servidor = False
+        modelo_listo = False
+    res = {"servidor": servidor, "modelo_listo": modelo_listo, "host": host, "modelo": modelo}
+    _ESTADO_CACHE[key] = (now, res)
+    return dict(res)
+
+
 def resolve_provider() -> str:
     ctx = get_context()
     llm = ctx.get("llm") or {}
@@ -92,11 +167,14 @@ def resolve_provider() -> str:
 
 
 def ollama_healthy(host: str | None = None, timeout: float = 1.5) -> bool:
-    base = (host or (get_context().get("llm") or {}).get("ollama_host") or "http://127.0.0.1:11434").rstrip("/")
+    if host is None:
+        est = ollama_estado(timeout=timeout)
+        return bool(est["servidor"] and est["modelo_listo"])
+    base = host.rstrip("/")
     try:
         with urllib.request.urlopen(f"{base}/api/tags", timeout=timeout) as resp:
-            return int(resp.status) == 200
-    except (urllib.error.URLError, TimeoutError, ValueError):
+            return int(getattr(resp, "status", 200)) == 200
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
         return False
 
 
@@ -247,13 +325,14 @@ def _chat(system: str, user: str, schema: dict[str, Any], max_tokens: int) -> tu
     con salida JSON a veces entra en bucle y genera hasta llenar el contexto (minutos); cortado, el
     JSON no parsea y quien llama usa la heurística."""
     llm = get_context().get("llm") or {}
-    host = str(llm.get("ollama_host") or "http://127.0.0.1:11434").rstrip("/")
-    model = str(llm.get("model") or "qwen2.5:7b")
+    host = ollama_host()
+    model = ollama_model()
     body = {
         "model": model,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         "stream": False,
         "format": schema,
+        "keep_alive": "30m",
         "options": {"temperature": float(llm.get("temperature") or 0), "num_predict": max_tokens,
                     **opciones_contexto(system, user, max_tokens)},
     }

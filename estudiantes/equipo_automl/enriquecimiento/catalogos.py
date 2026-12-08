@@ -22,6 +22,23 @@ _ES_STOPWORDS = frozenset({
     "the", "of", "by", "for", "and", "or", "in", "with", "data",
 })
 
+_GEO_QUERY_TOKENS = frozenset({
+    "pais", "paises", "country", "countries", "mundial", "mundo",
+    "global", "nacional", "region", "regiones", "estado", "estados", "nation", "nations",
+})
+
+_GEO_COLUMN_HINTS = frozenset({
+    "country", "countries", "nation", "nations", "entity", "pais", "paises",
+    "region", "state", "states", "iso3", "country_name", "country_code",
+})
+
+WB_COVARIABLES: tuple[tuple[str, str], ...] = (
+    ("NY.GDP.PCAP.CD", "pib_per_capita_usd"),
+    ("SP.POP.TOTL", "poblacion"),
+    ("SP.URB.TOTL.IN.ZS", "poblacion_urbana_pct"),
+    ("SP.DYN.LE00.IN", "esperanza_vida"),
+)
+
 _ES_EN_MAP: dict[str, tuple[str, ...]] = {
     "enfermedad": ("disease", "health"),
     "enfermedades": ("disease", "health"),
@@ -56,7 +73,7 @@ _ES_EN_MAP: dict[str, tuple[str, ...]] = {
     "contaminacion": ("pollution",),
     "salario": ("income", "salary"),
     "ingresos": ("income",),
-    "obesidad": ("obesity",),
+    "obesidad": ("obesity", "overweight"),
     "autos": ("car", "auto"),
     "coches": ("car", "auto"),
     "peliculas": ("movie",),
@@ -88,6 +105,62 @@ def expandir_consulta_en(consulta: str) -> tuple[str, list[str]]:
         en_tokens = [t for t in tokens_raw if len(t) >= 2]
     en_tokens = en_tokens[:4]
     return " ".join(en_tokens), en_tokens
+
+
+_GEO_STOPWORDS_EN = frozenset({
+    "country", "countries", "world", "global", "nation", "nations", "region", "regions", "state", "states",
+})
+
+_INDIVIDUAL_SUBJECT_MARKERS = (
+    "individuals", "individual", "patients", "patient", "eating habits",
+    "students", "customers", "persons", "people", "personas", "pacientes",
+)
+
+
+def _tokens_tema(consulta: str | None) -> list[str]:
+    """Tokens temáticos principales, quitando calificadores geográficos si hay tema."""
+    _, en_tokens = expandir_consulta_en(consulta or "")
+    tema = [t for t in en_tokens if t not in _GEO_STOPWORDS_EN]
+    return tema or en_tokens
+
+
+def consulta_pide_pais(consulta: str | None) -> bool:
+    """Indica si la consulta solicita explícitamente datos a nivel país/región."""
+    toks = {t for t in re.split(r"[^a-z0-9]+", norm_texto(consulta or "")) if t}
+    return bool(toks & _GEO_QUERY_TOKENS)
+
+
+def _inferir_granularidad(
+    fuente: str,
+    titulo: str,
+    descripcion: str = "",
+    columnas: list[str] | None = None,
+) -> str:
+    if fuente in ("Oxford · OWID", "Banco Mundial"):
+        return "pais"
+    if columnas:
+        col_toks = {t for c in columnas for t in re.split(r"[^a-z0-9]+", norm_texto(c)) if t}
+        if col_toks & _GEO_COLUMN_HINTS:
+            return "pais"
+    texto_sujeto = norm_texto(f"{titulo} {descripcion}")
+    if any(re.search(rf"\b{re.escape(m)}\b", texto_sujeto) for m in _INDIVIDUAL_SUBJECT_MARKERS):
+        return "registro"
+    titulo_norm = norm_texto(titulo)
+    if any(re.search(rf"\b{re.escape(tok)}\b", titulo_norm) for tok in ("by country", "per country", "por pais", "countries", "paises", "worldwide", "global")):
+        return "pais"
+    return "registro"
+
+
+def _prefijo_gran(granularidad: str) -> str:
+    return "[País/año]" if granularidad == "pais" else "[Por registro]"
+
+
+def _slug_indicador(titulo: str, fallback: str) -> str:
+    base = re.sub(r"[^a-z0-9]+", "_", norm_texto(titulo)).strip("_")
+    slug = base[:36].strip("_")
+    if slug and slug not in {"entity", "code", "year"}:
+        return slug
+    return re.sub(r"[^a-z0-9]+", "_", norm_texto(fallback)).strip("_") or "indicador"
 
 
 def parse_arff(texto: str, *, max_filas: int = 5000) -> pd.DataFrame:
@@ -168,7 +241,7 @@ def buscar_uci(
     timeout: float = 10.0,
 ) -> list[dict[str, Any]]:
     """Busca datasets tabulares en el repositorio UCI (UC Irvine)."""
-    _, tokens = expandir_consulta_en(consulta)
+    tokens = _tokens_tema(consulta)
     if not tokens:
         return []
 
@@ -202,6 +275,7 @@ def buscar_uci(
         if not data_url:
             continue
         title = str(data.get("name") or fallback_name).strip()
+        desc = str(data.get("abstract") or (data.get("additional_info") or {}).get("summary") or "").strip()[:300]
         repo_url = str(data.get("repository_url") or f"https://archive.ics.uci.edu/dataset/{did}").strip()
         filas = data.get("num_instances")
         cols = data.get("num_features")
@@ -210,17 +284,20 @@ def buscar_uci(
             if isinstance(filas, (int, float)) and isinstance(cols, (int, float)) and filas > 0 and cols > 0
             else "CSV público"
         )
+        gran = _inferir_granularidad("UCI (UC Irvine)", title, desc)
         items.append(
             {
                 "id": f"uci_{did}",
                 "fuente": "UCI (UC Irvine)",
                 "tipo": "uci_csv",
                 "titulo": title,
+                "descripcion": desc,
+                "granularidad": gran,
                 "url": repo_url,
                 "download_url": data_url,
                 "filas": int(filas) if isinstance(filas, (int, float)) else 0,
                 "columnas": int(cols) if isinstance(cols, (int, float)) else 0,
-                "etiqueta": f"[UCI · UC Irvine] {title} ({dims})",
+                "etiqueta": f"{_prefijo_gran(gran)} [UCI · UC Irvine] {title} ({dims})",
             }
         )
     return items
@@ -235,8 +312,8 @@ def buscar_owid(
     timeout: float = 10.0,
 ) -> list[dict[str, Any]]:
     """Busca indicadores por país/año en Our World in Data (Oxford Martin School)."""
-    q_en, _ = expandir_consulta_en(consulta)
-    q_use = q_en or (consulta or "").strip()
+    tema = _tokens_tema(consulta)
+    q_use = " ".join(tema[:2]) or (consulta or "").strip()
     if not q_use:
         return []
 
@@ -251,17 +328,78 @@ def buscar_owid(
         title = str(hit.get("title") or slug).strip()
         if not slug:
             continue
+        desc = str(hit.get("subtitle") or "").strip()[:300]
         items.append(
             {
                 "id": f"owid_{len(items)}_{slug[:24]}",
                 "fuente": "Oxford · OWID",
                 "tipo": "csv_url",
                 "titulo": title,
+                "descripcion": desc,
+                "granularidad": "pais",
                 "url": f"https://ourworldindata.org/grapher/{slug}",
                 "download_url": f"https://ourworldindata.org/grapher/{slug}.csv",
-                "filas": 200,
-                "columnas": 4,
-                "etiqueta": f"[Oxford · OWID] {title} (serie país/año CSV)",
+                "filas": 2000,
+                "columnas": 7,
+                "etiqueta": f"[País/año] [Oxford · OWID] {title} (panel país/año)",
+            }
+        )
+    return items
+
+
+def buscar_worldbank(
+    consulta: str,
+    *,
+    limite: int = 4,
+    cache: CacheDisco | None = None,
+    fetcher: FetcherFn | None = None,
+    timeout: float = 15.0,
+) -> list[dict[str, Any]]:
+    """Busca indicadores WDI por país/año en World Bank Open Data API v2."""
+    tokens = _tokens_tema(consulta)
+    if not tokens:
+        return []
+
+    url = "https://api.worldbank.org/v2/sources/2/indicators?format=json&per_page=2000"
+    payload = _fetch_json(
+        url, namespace="wb_indicators", cache=cache, fetcher=fetcher, timeout=max(timeout, 15.0)
+    )
+    rows = payload[1] if isinstance(payload, list) and len(payload) > 1 and isinstance(payload[1], list) else []
+    scored: list[tuple[tuple[int, int, int], dict[str, Any]]] = []
+    for entry in rows:
+        if not isinstance(entry, dict):
+            continue
+        ind_id = str(entry.get("id") or "").strip()
+        name = str(entry.get("name") or "").strip()
+        if not ind_id or not name:
+            continue
+        note = str(entry.get("sourceNote") or "").strip()
+        name_norm = norm_texto(name)
+        note_norm = norm_texto(note[:600])
+        title_hits = sum(1 for tok in tokens if re.search(rf"\b{re.escape(tok)}", name_norm))
+        note_hits = sum(1 for tok in tokens if tok in note_norm)
+        if title_hits == 0 and note_hits < min(2, len(tokens)):
+            continue
+        scored.append(((title_hits, note_hits, -len(name)), {"id": ind_id, "name": name, "note": note[:300]}))
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    items: list[dict[str, Any]] = []
+    for _, info in scored[:limite]:
+        ind_id = info["id"]
+        name = info["name"]
+        items.append(
+            {
+                "id": f"wb_{ind_id}",
+                "fuente": "Banco Mundial",
+                "tipo": "worldbank",
+                "indicador": ind_id,
+                "titulo": name,
+                "descripcion": info["note"],
+                "granularidad": "pais",
+                "url": f"https://data.worldbank.org/indicator/{urllib.parse.quote(ind_id)}",
+                "filas": 3000,
+                "columnas": 7,
+                "etiqueta": f"[País/año] [Banco Mundial] {name}",
             }
         )
     return items
@@ -276,7 +414,7 @@ def buscar_openml(
     timeout: float = 10.0,
 ) -> list[dict[str, Any]]:
     """Busca datasets activos tabulares en OpenML por nombre o etiqueta."""
-    _, tokens = expandir_consulta_en(consulta)
+    tokens = _tokens_tema(consulta)
     if not tokens:
         return []
 
@@ -321,24 +459,26 @@ def buscar_openml(
             break
 
     ordenados = sorted(candidatos.values(), key=lambda x: (x["columnas"] >= 3, x["filas"]), reverse=True)[:limite]
-    return [
-        {
-            "id": f"openml_{d['did']}",
-            "fuente": "OpenML",
-            "tipo": "openml",
-            "did": d["did"],
-            "titulo": d["name"],
-            "url": f"https://www.openml.org/d/{d['did']}",
-            "filas": d["filas"],
-            "columnas": d["columnas"],
-            "etiqueta": (
-                f"[OpenML] {d['name']} ({d['filas']}×{d['columnas']})"
-                if d["filas"] and d["columnas"]
-                else f"[OpenML] {d['name']} (#{d['did']})"
-            ),
-        }
-        for d in ordenados
-    ]
+    out_openml: list[dict[str, Any]] = []
+    for d in ordenados:
+        gran = _inferir_granularidad("OpenML", d["name"])
+        dims = f"{d['filas']}×{d['columnas']}" if d["filas"] and d["columnas"] else f"#{d['did']}"
+        out_openml.append(
+            {
+                "id": f"openml_{d['did']}",
+                "fuente": "OpenML",
+                "tipo": "openml",
+                "did": d["did"],
+                "titulo": d["name"],
+                "descripcion": "",
+                "granularidad": gran,
+                "url": f"https://www.openml.org/d/{d['did']}",
+                "filas": d["filas"],
+                "columnas": d["columnas"],
+                "etiqueta": f"{_prefijo_gran(gran)} [OpenML] {d['name']} ({dims})",
+            }
+        )
+    return out_openml
 
 
 def buscar_huggingface(
@@ -350,8 +490,8 @@ def buscar_huggingface(
     timeout: float = 10.0,
 ) -> list[dict[str, Any]]:
     """Busca datasets abiertos tabulares en Hugging Face Hub."""
-    q_en, _ = expandir_consulta_en(consulta)
-    q_use = q_en or (consulta or "").strip()
+    tema = _tokens_tema(consulta)
+    q_use = " ".join(tema[:2]) or (consulta or "").strip()
     if not q_use:
         return []
 
@@ -382,6 +522,8 @@ def buscar_huggingface(
         if not ds_id:
             continue
         dls = int(hit.get("downloads") or 0)
+        desc = str(hit.get("description") or "").strip()[:300]
+        gran = _inferir_granularidad("Hugging Face", ds_id, desc)
         items.append(
             {
                 "id": f"hf_{len(items)}",
@@ -389,22 +531,25 @@ def buscar_huggingface(
                 "tipo": "huggingface",
                 "dataset_id": ds_id,
                 "titulo": ds_id,
+                "descripcion": desc,
+                "granularidad": gran,
                 "url": f"https://huggingface.co/datasets/{ds_id}",
                 "filas": 100,
                 "columnas": 4,
                 "downloads": dls,
-                "etiqueta": f"[Hugging Face] {ds_id} ({dls:,} descargas)",
+                "etiqueta": f"{_prefijo_gran(gran)} [Hugging Face] {ds_id} ({dls:,} descargas)",
             }
         )
     return items
 
 
-def puntuar_item_ml(item: dict[str, Any]) -> float:
-    """Puntúa aptitud para ML: prioriza catálogos tabulares reales y múltiples variables."""
+def puntuar_item_ml(item: dict[str, Any], consulta: str | None = None) -> float:
+    """Puntúa aptitud para ML considerando fuente, tamaño, relevancia y granularidad pedida."""
     fuente = str(item.get("fuente") or "")
     base = {
         "UCI (UC Irvine)": 120.0,
         "OpenML": 115.0,
+        "Banco Mundial": 108.0,
         "Oxford · OWID": 105.0,
         "Hugging Face": 100.0,
     }.get(fuente, 20.0)
@@ -417,6 +562,20 @@ def puntuar_item_ml(item: dict[str, Any]) -> float:
     if isinstance(df, pd.DataFrame) and not df.empty:
         num_cols = sum(1 for c in df.columns if pd.api.types.is_numeric_dtype(df[c]))
         score += min(num_cols, 10) * 6.0
+
+    if consulta:
+        topic_tokens = _tokens_tema(consulta)
+        texto_rel = norm_texto(f"{item.get('titulo') or ''} {str(item.get('descripcion') or '')[:120]}")
+        topic_hits = sum(1 for tok in topic_tokens if tok in texto_rel)
+        score += 40.0 * topic_hits
+        if topic_tokens and topic_hits == 0:
+            score -= 200.0
+        if consulta_pide_pais(consulta):
+            gran = str(item.get("granularidad") or "")
+            if gran == "pais":
+                score += 150.0
+            else:
+                score -= 120.0
     return score
 
 
@@ -458,10 +617,15 @@ def _buscar_wikipedia_bilingue(
             copy_item = dict(item)
             copy_item["id"] = f"wiki_{len(encontradas)}"
             copy_item["fuente"] = f"Wikipedia ({idioma.upper()})"
-            copy_item["etiqueta"] = f"[Wikipedia · {idioma.upper()}] {item.get('etiqueta', item.get('titulo'))}"
+            df_tbl = copy_item.get("df")
+            cols_w = list(df_tbl.columns) if isinstance(df_tbl, pd.DataFrame) else None
+            gran = _inferir_granularidad(copy_item["fuente"], str(copy_item.get("titulo") or ""), columnas=cols_w)
+            copy_item["granularidad"] = gran
+            copy_item.setdefault("descripcion", "")
+            copy_item["etiqueta"] = f"{_prefijo_gran(gran)} [Wikipedia · {idioma.upper()}] {item.get('etiqueta', item.get('titulo'))}"
             encontradas.append(copy_item)
 
-    encontradas.sort(key=puntuar_item_ml, reverse=True)
+    encontradas.sort(key=lambda it: puntuar_item_ml(it, q_es), reverse=True)
     return encontradas
 
 
@@ -469,12 +633,13 @@ def buscar_datasets_web(
     consulta_o_url: str,
     *,
     modo: str = "auto",
+    fuentes_sel: list[str] | None = None,
     limite_por_fuente: int = 4,
     cache: CacheDisco | None = None,
     fetcher: FetcherFn | None = None,
     timeout: float = 12.0,
 ) -> list[dict[str, Any]]:
-    """Busca datasets en Hugging Face, OpenML, Universidades (UCI/Oxford), Wikipedia o URL directa."""
+    """Busca datasets en OWID, Banco Mundial, UCI, OpenML, Hugging Face, Wikipedia o URL directa."""
     texto_in = (consulta_o_url or "").strip()
     if not texto_in:
         raise ValueError("Escribe un tema para buscar o pega una URL pública.")
@@ -484,38 +649,57 @@ def buscar_datasets_web(
         items = fuentes.buscar_tablas_web(texto_in, modo="url", cache=cache_obj, fetcher=fetcher, timeout=timeout)
         for it in items:
             it.setdefault("fuente", "URL pública")
+            df_u = it.get("df")
+            cols_u = list(df_u.columns) if isinstance(df_u, pd.DataFrame) else None
+            gran = _inferir_granularidad("URL pública", str(it.get("titulo") or ""), columnas=cols_u)
+            it.setdefault("granularidad", gran)
+            it.setdefault("descripcion", "")
+            it["etiqueta"] = f"{_prefijo_gran(gran)} {it.get('etiqueta', it.get('titulo'))}"
+        items.sort(key=lambda it: puntuar_item_ml(it, texto_in), reverse=True)
         return items
 
-    if modo == "wikipedia":
-        return _buscar_wikipedia_bilingue(
-            texto_in, limite_paginas=max(3, limite_por_fuente), cache=cache_obj, fetcher=fetcher, timeout=timeout
-        )
+    catalogo_fns = {
+        "owid": buscar_owid,
+        "worldbank": buscar_worldbank,
+        "uci": buscar_uci,
+        "openml": buscar_openml,
+        "huggingface": buscar_huggingface,
+    }
+    if fuentes_sel is not None:
+        activas = [str(f).strip().lower() for f in fuentes_sel if str(f).strip()]
+        if not activas:
+            raise ValueError("Elige al menos una fuente para buscar.")
+    else:
+        modo_norm = (modo or "auto").strip().lower()
+        if modo_norm == "auto":
+            activas = ["owid", "worldbank", "uci", "openml", "huggingface"]
+        elif modo_norm == "universidades":
+            activas = ["uci", "owid"]
+        elif modo_norm in (*catalogo_fns, "wikipedia"):
+            activas = [modo_norm]
+        else:
+            raise ValueError(f"Modo de búsqueda desconocido: {modo}")
 
-    if modo == "huggingface":
-        return buscar_huggingface(texto_in, limite=limite_por_fuente, cache=cache_obj, fetcher=fetcher, timeout=timeout)
-
-    if modo == "openml":
-        return buscar_openml(texto_in, limite=limite_por_fuente, cache=cache_obj, fetcher=fetcher, timeout=timeout)
-
-    if modo == "universidades":
-        out: list[dict[str, Any]] = []
-        for fn in (buscar_uci, buscar_owid):
-            try:
-                out.extend(fn(texto_in, limite=limite_por_fuente, cache=cache_obj, fetcher=fetcher, timeout=timeout))
-            except FuenteError:
-                pass
-        out.sort(key=puntuar_item_ml, reverse=True)
-        return out
-
-    # modo == "auto": consulta múltiples repositorios con aislamiento de errores
     todos: list[dict[str, Any]] = []
-    for fn in (buscar_uci, buscar_owid, buscar_openml, buscar_huggingface):
+    for key in activas:
         try:
-            todos.extend(fn(texto_in, limite=limite_por_fuente, cache=cache_obj, fetcher=fetcher, timeout=timeout))
+            if key == "wikipedia":
+                todos.extend(
+                    _buscar_wikipedia_bilingue(
+                        texto_in, limite_paginas=max(3, limite_por_fuente), cache=cache_obj, fetcher=fetcher, timeout=timeout
+                    )
+                )
+            elif key in catalogo_fns:
+                todos.extend(
+                    catalogo_fns[key](
+                        texto_in, limite=limite_por_fuente, cache=cache_obj, fetcher=fetcher, timeout=timeout
+                    )
+                )
         except FuenteError:
             pass
 
-    if len(todos) < 3:
+    # Fallback automático a Wikipedia solo si venía de modo="auto" sin selección manual
+    if fuentes_sel is None and (modo or "auto").strip().lower() == "auto" and "wikipedia" not in activas and len(todos) < 3:
         try:
             todos.extend(
                 _buscar_wikipedia_bilingue(
@@ -525,7 +709,7 @@ def buscar_datasets_web(
         except FuenteError:
             pass
 
-    todos.sort(key=puntuar_item_ml, reverse=True)
+    todos.sort(key=lambda it: puntuar_item_ml(it, texto_in), reverse=True)
     return todos
 
 
@@ -534,6 +718,97 @@ def _leer_csv_seguro(body: str, *, max_filas: int) -> pd.DataFrame:
     if len(df) < 3 or df.shape[1] < 2:
         raise FuenteError("El dataset descargado tiene muy pocas filas o columnas útiles.")
     return fuentes._limpiar_tabla_web(df)
+
+
+def _wb_codigos_paises(
+    cache: CacheDisco, fetcher: FetcherFn | None, timeout: float
+) -> set[str]:
+    try:
+        payload = _fetch_json(
+            "https://api.worldbank.org/v2/country?format=json&per_page=400",
+            namespace="wb_countries",
+            cache=cache,
+            fetcher=fetcher,
+            timeout=timeout,
+        )
+    except FuenteError:
+        return set()
+    rows = payload[1] if isinstance(payload, list) and len(payload) > 1 and isinstance(payload[1], list) else []
+    codigos: set[str] = set()
+    for c in rows:
+        if not isinstance(c, dict):
+            continue
+        reg = (c.get("region") or {}).get("value")
+        iso = str(c.get("id") or "").strip()
+        if iso and reg != "Aggregates":
+            codigos.add(iso)
+    return codigos
+
+
+def _descargar_wb_indicador(
+    ind_id: str,
+    *,
+    cache: CacheDisco,
+    fetcher: FetcherFn | None,
+    timeout: float,
+) -> list[dict[str, Any]]:
+    url = f"https://api.worldbank.org/v2/country/all/indicator/{urllib.parse.quote(ind_id)}?format=json&per_page=20000&date=2000:2024"
+    payload = _fetch_json(
+        url,
+        namespace="wb_data",
+        cache=cache,
+        fetcher=fetcher,
+        timeout=max(timeout, 25.0),
+    )
+    rows = payload[1] if isinstance(payload, list) and len(payload) > 1 and isinstance(payload[1], list) else []
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def agregar_covariables_pais(
+    df: pd.DataFrame,
+    code_col: str = "Code",
+    year_col: str = "Year",
+    *,
+    cache: CacheDisco | None = None,
+    fetcher: FetcherFn | None = None,
+    timeout: float = 20.0,
+    skip_indicadores: set[str] | tuple[str, ...] = (),
+) -> pd.DataFrame:
+    """Agrega covariables WDI por ``(Code, Year)`` para convertir indicadores sueltos en panel ML."""
+    if df.empty or code_col not in df.columns or year_col not in df.columns:
+        return df
+    cache_obj = cache if cache is not None else CacheDisco()
+    out = df.copy()
+    out["_k_code"] = out[code_col].astype(str).str.strip().str.upper()
+    out["_k_year"] = pd.to_numeric(out[year_col], errors="coerce").astype("Int64")
+    skip_set = {s.upper() for s in skip_indicadores}
+
+    for cov_id, cov_name in WB_COVARIABLES:
+        if cov_id.upper() in skip_set or cov_name in out.columns:
+            continue
+        try:
+            rows = _descargar_wb_indicador(cov_id, cache=cache_obj, fetcher=fetcher, timeout=timeout)
+        except FuenteError:
+            continue
+        pares: list[dict[str, Any]] = []
+        for r in rows:
+            iso = str(r.get("countryiso3code") or "").strip().upper()
+            yr = pd.to_numeric(r.get("date"), errors="coerce")
+            val = r.get("value")
+            if not iso or pd.isna(yr) or val is None:
+                continue
+            try:
+                fval = float(val)
+            except (TypeError, ValueError):
+                continue
+            pares.append({"_k_code": iso, "_k_year": int(yr), cov_name: fval})
+        if not pares:
+            continue
+        cov_df = pd.DataFrame(pares).drop_duplicates(subset=["_k_code", "_k_year"])
+        cov_df["_k_year"] = cov_df["_k_year"].astype("Int64")
+        out = out.merge(cov_df, on=["_k_code", "_k_year"], how="left")
+
+    return out.drop(columns=["_k_code", "_k_year"])
 
 
 def descargar_dataset_web(
@@ -551,10 +826,50 @@ def descargar_dataset_web(
         return existing_df.head(max_filas).copy(), item.get("default_target")
 
     tipo = str(item.get("tipo") or "")
+    if tipo == "worldbank":
+        ind_id = str(item.get("indicador") or "").strip()
+        if not ind_id:
+            raise FuenteError("Falta el identificador del indicador de Banco Mundial.")
+        valid_codes = _wb_codigos_paises(cache_obj, fetcher, timeout)
+        raw_rows = _descargar_wb_indicador(ind_id, cache=cache_obj, fetcher=fetcher, timeout=timeout)
+        target_col = _slug_indicador(str(item.get("titulo") or ind_id), ind_id)
+        parsed: list[dict[str, Any]] = []
+        for r in raw_rows:
+            iso = str(r.get("countryiso3code") or "").strip().upper()
+            if not iso or (valid_codes and iso not in valid_codes):
+                continue
+            val = r.get("value")
+            yr = pd.to_numeric(r.get("date"), errors="coerce")
+            if val is None or pd.isna(yr):
+                continue
+            try:
+                fval = float(val)
+            except (TypeError, ValueError):
+                continue
+            entity = str((r.get("country") or {}).get("value") or iso).strip()
+            parsed.append({"Entity": entity, "Code": iso, "Year": int(yr), target_col: fval})
+        if len(parsed) < 3:
+            raise FuenteError(f"Banco Mundial no devolvió suficientes datos válidos para '{ind_id}'.")
+        df_wb = pd.DataFrame(parsed).sort_values(["Entity", "Year"]).head(max_filas).reset_index(drop=True)
+        df_wb = agregar_covariables_pais(
+            df_wb, "Code", "Year", cache=cache_obj, fetcher=fetcher, timeout=timeout, skip_indicadores={ind_id}
+        )
+        return fuentes._limpiar_tabla_web(df_wb), target_col
+
     if tipo in ("uci_csv", "csv_url"):
         dl_url = fuentes.validar_url_publica(str(item.get("download_url") or ""))
         body, _, _ = fuentes._descargar_texto(dl_url, namespace="web_csv", cache=cache_obj, fetcher=fetcher, timeout=timeout)
-        return _leer_csv_seguro(body, max_filas=max_filas), None
+        df_csv = _leer_csv_seguro(body, max_filas=max_filas)
+        suggested_tgt: str | None = None
+        if "Code" in df_csv.columns and "Year" in df_csv.columns:
+            cands = [c for c in df_csv.columns if c not in ("Entity", "Code", "Year")]
+            if cands:
+                suggested_tgt = str(cands[-1])
+            df_csv = agregar_covariables_pais(
+                df_csv, "Code", "Year", cache=cache_obj, fetcher=fetcher, timeout=timeout
+            )
+            df_csv = fuentes._limpiar_tabla_web(df_csv)
+        return df_csv, suggested_tgt
 
     if tipo == "openml":
         did = item.get("did")
@@ -628,11 +943,14 @@ def descargar_dataset_web(
 
 
 __all__ = [
+    "agregar_covariables_pais",
     "buscar_datasets_web",
     "buscar_huggingface",
     "buscar_openml",
     "buscar_owid",
     "buscar_uci",
+    "buscar_worldbank",
+    "consulta_pide_pais",
     "descargar_dataset_web",
     "expandir_consulta_en",
     "parse_arff",

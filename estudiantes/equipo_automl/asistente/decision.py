@@ -26,7 +26,7 @@ import pandas as pd
 from asistente.acciones import accion_para, consecuencia, pregunta_negocio, validar
 from asistente.perfil import Hallazgo, detectar_hallazgos, perfil_dataset
 from intake.context_loader import get_context
-from intake.llm_client import ollama_healthy, opciones_contexto, resolve_provider
+from intake.llm_client import ollama_estado, ollama_healthy, ollama_host, ollama_model, opciones_contexto, resolve_provider
 
 MAX_HALLAZGOS_LLM = 15
 MAX_EXPLICACION = 320
@@ -112,13 +112,14 @@ def numeros_verificados(texto: str, permitidos: set[float]) -> bool:
 
 def _llamar_ollama(system: str, user: str, schema: dict[str, Any], max_tokens: int = 0) -> tuple[dict[str, Any], str]:
     llm = get_context().get("llm") or {}
-    host = str(llm.get("ollama_host") or "http://127.0.0.1:11434").rstrip("/")
-    model = str(llm.get("model") or "qwen2.5:7b")
+    host = ollama_host()
+    model = ollama_model()
     body = {
         "model": model,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         "stream": False,
         "format": schema,
+        "keep_alive": "30m",
         # Tope de tokens: un modelo pequeño con salida JSON a veces entra en bucle y genera hasta
         # llenar el contexto (minutos). Cortado, el JSON no parsea y se usan las reglas.
         "options": {"temperature": float(llm.get("temperature") or 0), "num_predict": max_tokens or MAX_TOKENS_RESPUESTA,

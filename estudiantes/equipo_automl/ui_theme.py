@@ -11,6 +11,8 @@ from typing import Any
 
 import gradio as gr
 
+import metrics
+
 PALETTE = {
     "canvas": "#07090D",
     "window": "#0E1219",
@@ -578,6 +580,22 @@ button.step-back:hover, .step-back button:hover {{
     color: {PALETTE["ink"]};
     font-weight: 600;
 }}
+.lp-chip--ok {{
+    border-color: {PALETTE["done_border"]};
+    color: {PALETTE["done_fg"]};
+    background: {PALETTE["done_bg"]};
+}}
+.lp-chip--warn {{
+    border-color: {PALETTE["warn_border"]};
+    color: {PALETTE["warn_fg"]};
+    background: {PALETTE["warn_bg"]};
+}}
+.llm-pill-row {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}}
 .hub-grid {{
     gap: 1.15rem !important;
     margin-top: 1.35rem !important;
@@ -1004,8 +1022,43 @@ def render_section_tip(titulo: str, ayuda: str) -> str:
     )
 
 
-def render_launchpad_hero(n_saved: int = 0, n_runs: int = 0) -> str:
+def render_llm_status(estado: dict[str, Any] | None = None, *, compact: bool = False) -> str:
+    """Etiqueta de estado del LLM local (Qwen + Ollama) sin emojis, con tooltip explicativo."""
+    est = estado or {}
+    modelo = str(est.get("modelo") or "qwen2.5:3b")
+    servidor = bool(est.get("servidor"))
+    listo = bool(est.get("modelo_listo"))
+    ayuda = (
+        "Corre 100 % en local sin APIs de pago. Se activa automáticamente con «docker compose up» "
+        "(descarga Qwen una sola vez en el volumen ollama_models) o apuntando a tu Ollama local con "
+        "OLLAMA_HOST=http://host.docker.internal:11434."
+    )
+    if servidor and listo:
+        texto = f"Asistente IA: Qwen local listo ({modelo})"
+        ok = True
+    elif servidor:
+        texto = f"Asistente IA: descargando modelo {modelo}… (mientras tanto, modo básico)"
+        ok = False
+    else:
+        texto = "Asistente IA: modo básico sin LLM (reglas)"
+        ok = False
+
+    if compact:
+        cls = "lp-chip--ok" if ok else "lp-chip--warn"
+        return f'<span class="lp-chip {cls}">{html.escape(texto)} {_tooltip_html(ayuda, "Estado de Ollama")}</span>'
+
+    cls_alert = "harness-alert--ok" if ok else "harness-alert--warn"
+    return (
+        f'<div class="harness-alert {cls_alert} llm-pill-row" role="status">'
+        f'<span>{html.escape(texto)}</span>'
+        f'{_tooltip_html(ayuda, "Estado del asistente IA local")}'
+        "</div>"
+    )
+
+
+def render_launchpad_hero(n_saved: int = 0, n_runs: int = 0, llm_estado: dict[str, Any] | None = None) -> str:
     """Portada centrada del menú principal con telemetría real del proyecto."""
+    llm_chip = render_llm_status(llm_estado, compact=True) if llm_estado is not None else ""
     return (
         '<section class="lp-hero">'
         '<span class="lp-eyebrow">PYTORCH · ANTI-LEAKAGE STUDIO</span>'
@@ -1018,6 +1071,7 @@ def render_launchpad_hero(n_saved: int = 0, n_runs: int = 0) -> str:
         f'<span class="lp-chip"><strong>{int(n_saved)}</strong> en biblioteca</span>'
         f'<span class="lp-chip"><strong>{int(n_runs)}</strong> corridas registradas</span>'
         '<span class="lp-chip">Partición <strong>80 / 10 / 10</strong></span>'
+        f"{llm_chip}"
         "</div>"
         "</section>"
     )
@@ -1045,7 +1099,7 @@ def _split_rail_html(bundle: Any = None, eval_res: dict[str, Any] | None = None)
         s = bundle.split.sizes()
         if test_done:
             m_name, m_val = eval_res["headline"]
-            estado = f"TEST {s['test']} [{m_name} {float(m_val):.4f}]"
+            estado = f"TEST {s['test']} [{m_name} {metrics.format_metric(m_name, m_val)}]"
         else:
             estado = f"TEST {s['test']} [SELLADO]"
         meta = f"TRAIN {s['train']} · VAL {s['val']} · <strong>{html.escape(estado)}</strong>"
@@ -1169,7 +1223,7 @@ def step_bar_updates(
     test_unlocked = bool(eval_res is not None and eval_res.get("headline"))
     if test_unlocked:
         m_name, m_val = eval_res["headline"]
-        lbl_test = f"03 Test · {m_name} {float(m_val):.4f}"
+        lbl_test = f"03 Test · {m_name} {metrics.format_metric(m_name, m_val)}"
         cls_test = ["step-btn", "step-done"]
         lbl_usar = "04 Usar red · Lista"
         cls_usar = ["step-btn", "step-done"]

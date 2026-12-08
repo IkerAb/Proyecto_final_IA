@@ -79,7 +79,7 @@ def describir(predictor: Predictor | None) -> str:
     if m:
         nombre, valor = m["principal"]
         if nombre == "accuracy":
-            lineas.append(f"**En Test acertó** el {valor:.0%} de {m['n_test']} ejemplos que nunca vio al entrenar.")
+            lineas.append(f"**En Test acertó** el {valor:.1%} de {m['n_test']} ejemplos que nunca vio al entrenar.")
         else:
             lineas.append(f"**En Test** su error típico (RMSE) fue {_fmt(valor)} en {m['n_test']} ejemplos.")
     e = f.get("error_tipico")
