@@ -102,6 +102,8 @@ class EpochLog:
 
 @dataclass
 class TrainResult:
+    """Artefacto devuelto por ``train()`` con el modelo restaurado a la mejor época."""
+
     model: "object"  # torch.nn.Module con los pesos del MEJOR epoch ya cargados
     history: list[EpochLog]
     best_epoch: int

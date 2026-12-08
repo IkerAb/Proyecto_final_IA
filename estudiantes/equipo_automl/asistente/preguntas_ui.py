@@ -36,6 +36,7 @@ def _llm_status_html() -> str:
 
 
 def describir_caso(caso: dict[str, Any]) -> str:
+    """Resume en texto los valores acumulados en la conversación de inferencia."""
     if not caso:
         return "_Caso actual: vacío._"
     return "_Caso actual: " + ", ".join(f"{k} = {_fmt(v)}" for k, v in caso.items()) + "._"
@@ -78,6 +79,7 @@ def _de_tabla(tabla: pd.DataFrame) -> dict[str, str]:
 
 
 def leer_documentacion(documentacion: str, tabla: pd.DataFrame, predictor: Any) -> tuple[pd.DataFrame, str]:
+    """Extrae significados de columnas desde documentación pegada y actualiza la tabla UI."""
     if predictor is None or predictor.tipo != "tabular":
         raise gr.Error("Carga primero un modelo de datos tabulares.")
     if not (documentacion or "").strip():
@@ -93,6 +95,7 @@ def leer_documentacion(documentacion: str, tabla: pd.DataFrame, predictor: Any) 
 
 
 def guardar_significados(tabla: pd.DataFrame, predictor: Any) -> str:
+    """Persiste los significados editados en la ficha del modelo cargado."""
     if predictor is None or predictor.tipo != "tabular":
         raise gr.Error("Carga primero un modelo de datos tabulares.")
     escritos = _de_tabla(tabla)

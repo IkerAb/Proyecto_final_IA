@@ -50,11 +50,14 @@ _VACIOS = {t.lower() for t in dm.NA_TOKENS}
 
 @dataclass
 class Aviso:
+    """Advertencia generada al transformar o inferir una fila fuera de rango o sin columnas."""
+
     tipo: str
     mensaje: str
     columna: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa el aviso a diccionario."""
         return asdict(self)
 
 
@@ -82,6 +85,7 @@ class Prediccion:
     avisos: list[Aviso] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa la predicción completa incluyendo probabilidades o rango probable."""
         out = asdict(self)
         out["rango"] = list(self.rango) if self.rango else None
         return out
@@ -124,6 +128,7 @@ class Comparacion:
         return float((self.despues.probabilidades or {}).get(clase, 0.0) - (self.antes.probabilidades or {}).get(clase, 0.0))
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa la comparación contrafactual antes/después a diccionario."""
         return {
             "columna": self.columna, "valor_antes": self.valor_antes, "valor_despues": self.valor_despues,
             "antes": self.antes.to_dict(), "despues": self.despues.to_dict(), "cambio": self.cambio,
@@ -131,6 +136,7 @@ class Comparacion:
         }
 
     def resumen(self) -> str:
+        """Describe en español el efecto de cambiar la columna sobre la predicción."""
         a, b = _texto_valor(self.valor_antes), _texto_valor(self.valor_despues)
         inicio = f"Si «{self.columna}» pasa de {a} a {b}"
         if self.antes.tarea == "classification":
@@ -244,18 +250,22 @@ class Predictor:
 
     @property
     def tipo(self) -> str:
+        """Tipo de datos del modelo (``tabular`` o ``image``)."""
         return self.ficha["tipo"]
 
     @property
     def tarea(self) -> str:
+        """Tarea del modelo (``classification`` o ``regression``)."""
         return self.ficha["tarea"]
 
     @property
     def objetivo(self) -> str | None:
+        """Nombre de la columna o variable objetivo que predice el modelo."""
         return self.ficha.get("objetivo")
 
     @property
     def clases(self) -> list[str] | None:
+        """Lista ordenada de clases en clasificación, o ``None`` en regresión."""
         return self.ficha.get("clases")
 
     def esquema(self) -> dict[str, Any]:

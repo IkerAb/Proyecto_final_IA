@@ -68,6 +68,7 @@ def roc_auc_macro(y_true: np.ndarray, proba: np.ndarray) -> float:
 
 
 def classification_metrics(y_true: np.ndarray, proba: np.ndarray, class_names: Sequence[str]) -> dict[str, Any]:
+    """Calcula accuracy, macro-F1, precisión, recall, matriz de confusión y ROC-AUC macro."""
     y_true = np.asarray(y_true).ravel().astype(int)
     y_pred = np.asarray(proba).argmax(axis=1)
     k = len(class_names)
@@ -107,6 +108,7 @@ def classification_metrics(y_true: np.ndarray, proba: np.ndarray, class_names: S
 
 
 def regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, Any]:
+    """Calcula MAE, RMSE, R², error mediano absoluto y sesgo medio en Test."""
     y_true = np.asarray(y_true, dtype=float).ravel()
     y_pred = np.asarray(y_pred, dtype=float).ravel()
     err = y_pred - y_true

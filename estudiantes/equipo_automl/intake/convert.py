@@ -105,6 +105,7 @@ atexit.register(_cleanup_temp_dirs)
 
 
 def workdir() -> Path:
+    """Crea un directorio temporal para normalizar archivos convertidos por intake."""
     root = Path(tempfile.mkdtemp(prefix="automl_intake_"))
     _TEMP_DIRS.append(root)
     return root
@@ -183,6 +184,7 @@ def convert_to_accepted(
 
 
 def list_xlsx_sheets(path: Path) -> list[str]:
+    """Lista los nombres de hojas disponibles en un libro Excel ``.xlsx``."""
     import openpyxl
 
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
@@ -193,6 +195,7 @@ def list_xlsx_sheets(path: Path) -> list[str]:
 
 
 def peek_dataframe(path: Path, family: Family, *, sheet: str | None = None, n: int = 8) -> pl.DataFrame:
+    """Lee una muestra rápida de las primeras ``n`` filas para inspección de intake."""
     if family == "xlsx":
         sheets = list_xlsx_sheets(path)
         use = sheet or (sheets[0] if len(sheets) == 1 else None)

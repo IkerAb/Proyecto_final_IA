@@ -156,6 +156,7 @@ def ollama_estado(timeout: float = 1.5, *, force: bool = False) -> dict[str, Any
 
 
 def resolve_provider() -> str:
+    """Determina el proveedor LLM activo (``ollama`` o ``mock``) según entorno y contexto."""
     ctx = get_context()
     llm = ctx.get("llm") or {}
     env_name = str(llm.get("provider_env") or "INTAKE_LLM_PROVIDER")
@@ -167,6 +168,7 @@ def resolve_provider() -> str:
 
 
 def ollama_healthy(host: str | None = None, timeout: float = 1.5) -> bool:
+    """Comprueba si Ollama responde y tiene listo el modelo configurado."""
     if host is None:
         est = ollama_estado(timeout=timeout)
         return bool(est["servidor"] and est["modelo_listo"])

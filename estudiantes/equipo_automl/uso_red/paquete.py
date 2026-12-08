@@ -289,15 +289,25 @@ def _resumen_train_tabular(
     return {"global": _resumen_y_objetivo(pre, y_train, all_mask), "columnas": res_cols}
 
 
-def _pred_promedio(
-    pre: dm.TabularPreprocessor, eng: Any, model: Any, X_mod: np.ndarray, task: str
-) -> dict[str, Any]:
-    out = eng.predict(model, X_mod, task)
+def _pred_promedio_lote(
+    pre: dm.TabularPreprocessor,
+    eng: Any,
+    model: Any,
+    X_stack: np.ndarray,
+    n_grupos: int,
+    n_bg: int,
+    task: str,
+) -> list[dict[str, Any]]:
+    out = eng.predict(model, X_stack, task)
     if task == "classification":
-        probs = np.asarray(out, dtype=float).mean(axis=0)
-        return {"dist": {str(c): round(float(probs[k]), 4) for k, c in enumerate(pre.classes_ or [])}}
-    preds = np.asarray(pre.inverse_target(out), dtype=float).ravel()
-    return {"media": round(float(preds.mean()), 4)}
+        probs = np.asarray(out, dtype=float).reshape(n_grupos, n_bg, -1).mean(axis=1)
+        clases = pre.classes_ or []
+        return [
+            {"dist": {str(c): round(float(probs[g, k]), 4) for k, c in enumerate(clases)}}
+            for g in range(n_grupos)
+        ]
+    preds = np.asarray(pre.inverse_target(out), dtype=float).reshape(n_grupos, n_bg).mean(axis=1)
+    return [{"media": round(float(preds[g]), 4)} for g in range(n_grupos)]
 
 
 def _efecto_modelo_tabular(
@@ -320,25 +330,29 @@ def _efecto_modelo_tabular(
             indices = idx_map.get(col) or []
             if not indices:
                 continue
-            entries: list[dict[str, Any]] = []
-            for j, cat in enumerate(cats[:30]):
+            cats_use = list(cats[:30])
+            variantes = []
+            for j in range(len(cats_use)):
                 X_mod = bg.copy()
                 X_mod[:, indices] = 0.0
                 X_mod[:, indices[j]] = 1.0
-                entries.append({"valor": str(cat), **_pred_promedio(pre, eng, model, X_mod, task)})
-            efectos[col] = entries
+                variantes.append(X_mod)
+            proms = _pred_promedio_lote(pre, eng, model, np.vstack(variantes), len(cats_use), n_bg, task)
+            efectos[col] = [{"valor": str(cat), **prom} for cat, prom in zip(cats_use, proms)]
 
         for col, order in pre.ordinal_cols_.items():
             indices = idx_map.get(col) or []
             if not indices:
                 continue
             pos = indices[0]
-            entries = []
-            for j, cat in enumerate(order[:30]):
+            cats_use = list(order[:30])
+            variantes = []
+            for j in range(len(cats_use)):
                 X_mod = bg.copy()
                 X_mod[:, pos] = (float(j) - pre.center_[col]) / pre.scale_[col]
-                entries.append({"valor": str(cat), **_pred_promedio(pre, eng, model, X_mod, task)})
-            efectos[col] = entries
+                variantes.append(X_mod)
+            proms = _pred_promedio_lote(pre, eng, model, np.vstack(variantes), len(cats_use), n_bg, task)
+            efectos[col] = [{"valor": str(cat), **prom} for cat, prom in zip(cats_use, proms)]
 
         for col in pre.numeric_cols_:
             if col in derived_to_raw:
@@ -350,12 +364,13 @@ def _efecto_modelo_tabular(
             vals = X_train[:, pos].astype(float) * pre.scale_[col] + pre.center_[col]
             p05, p95 = np.percentile(vals, [5, 95])
             grid = [float(p05)] if abs(p95 - p05) < 1e-12 else np.linspace(float(p05), float(p95), 8).tolist()
-            entries = []
+            variantes = []
             for v in grid:
                 X_mod = bg.copy()
                 X_mod[:, pos] = (float(v) - pre.center_[col]) / pre.scale_[col]
-                entries.append({"valor": _num(v), **_pred_promedio(pre, eng, model, X_mod, task)})
-            efectos[col] = entries
+                variantes.append(X_mod)
+            proms = _pred_promedio_lote(pre, eng, model, np.vstack(variantes), len(grid), n_bg, task)
+            efectos[col] = [{"valor": _num(v), **prom} for v, prom in zip(grid, proms)]
 
         return {"n_base": int(len(bg)), "columnas": efectos}
     except Exception:
@@ -533,6 +548,7 @@ def exportar(
     model: Any = None,
     engine: Any = None,
     nombre: str | None = None,
+    ficha: dict[str, Any] | None = None,
 ) -> Path:
     """Escribe el ``.zip`` del modelo y devuelve su ruta.
 
@@ -545,19 +561,25 @@ def exportar(
     blob = leer_checkpoint(checkpoint_path)
     if not _mismo_preprocesador(blob["preprocessor"], bundle.preprocessor.state_dict()):
         raise ValueError("El checkpoint no corresponde a estos datos: su preprocesador es distinto.")
-    if model is None:
-        model, _ = cargar_checkpoint(checkpoint_path, engine=engine)
-    ficha = construir_ficha(bundle, model, engine=engine, nombre=nombre)
-    ficha["entrenamiento"].update(_limpiar(_datos_entrenamiento(blob)))
+    if ficha is not None:
+        ficha_out = _limpiar(dict(ficha))
+        if nombre:
+            ficha_out["nombre"] = nombre
+        ficha_out["entrenamiento"] = dict(ficha_out.get("entrenamiento") or {})
+    else:
+        if model is None:
+            model, _ = cargar_checkpoint(checkpoint_path, engine=engine)
+        ficha_out = construir_ficha(bundle, model, engine=engine, nombre=nombre)
+    ficha_out["entrenamiento"].update(_limpiar(_datos_entrenamiento(blob)))
 
     destino = Path(destino)
     if destino.suffix.lower() != ".zip":
-        destino = destino / _nombre_archivo(ficha["nombre"])
+        destino = destino / _nombre_archivo(ficha_out["nombre"])
     destino.parent.mkdir(parents=True, exist_ok=True)
     temporal = destino.with_suffix(".zip.tmp")
     with zipfile.ZipFile(temporal, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(checkpoint_path, NOMBRE_MODELO)
-        zf.writestr(NOMBRE_FICHA, json.dumps(ficha, ensure_ascii=False, indent=2))
+        zf.writestr(NOMBRE_FICHA, json.dumps(ficha_out, ensure_ascii=False, indent=2))
     temporal.replace(destino)
     return destino
 

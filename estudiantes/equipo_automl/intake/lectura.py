@@ -53,6 +53,7 @@ class Receta:
     origen: str = "reglas"
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa la receta de lectura de texto a diccionario."""
         return asdict(self)
 
     @classmethod
@@ -96,10 +97,12 @@ def decodificar(raw: bytes) -> str | None:
 
 
 def leer_texto(path: Path) -> str | None:
+    """Lee un archivo completo como texto decodificado, o devuelve ``None`` si parece binario."""
     return decodificar(Path(path).read_bytes())
 
 
 def es_texto(path: Path) -> bool:
+    """Indica si el inicio de ``path`` corresponde a texto legible y no binario."""
     path = Path(path)
     if not path.is_file():
         return False
@@ -136,6 +139,7 @@ def tabla_en_zip(path: Path) -> tuple[str, str | None] | None:
 
 
 def leer_miembro(path: Path, miembro: str) -> str | None:
+    """Lee y decodifica un archivo de texto contenido dentro de un ``.zip``."""
     with zipfile.ZipFile(path) as zf:
         return decodificar(zf.read(miembro))
 
@@ -172,6 +176,7 @@ def receta_csv_nativa(texto: str) -> Receta:
 
 
 def receta_heuristica(texto: str, descripcion: str | None = None) -> Receta:
+    """Infiere separador, salto inicial y nombres de columna sin necesidad de LLM."""
     lineas = texto.splitlines()[:200]
     if sum(1 for ln in lineas[:MAX_LINEAS_MUESTRA] if ln.strip().startswith("|")) >= 2:
         saltar = next((i for i, ln in enumerate(lineas) if ln.strip().startswith("|")), 0)

@@ -95,6 +95,7 @@ def _upload_file_types() -> list[str]:
 
 
 def engine():
+    """Devuelve la instancia cacheada del motor de entrenamiento activo."""
     global _ENGINE
     if _ENGINE is None:
         _ENGINE = load_engine()
@@ -198,17 +199,6 @@ def _extra_question(questions: list[Any]):
         if qid in {"nested_json", "image_label_source"}:
             return q
     return None
-
-
-def _empty_intake_panel():
-    return (
-        None,
-        gr.update(visible=False),
-        gr.update(choices=[], value=None, visible=False),
-        gr.update(choices=[], value=[], visible=False),
-        gr.update(choices=[], value=None, visible=False),
-        gr.update(visible=False),
-    )
 
 
 def load_source(source_type: str, builtin_name: str, upload: Any):
@@ -364,6 +354,7 @@ def continue_intake(
 
 
 def suggest_task(raw: dict | None, target: str):
+    """Infiere el tipo de tarea y las columnas candidatas a excluir para la UI."""
     if not raw or raw.get("kind") != "tabular" or not target:
         return gr.skip(), gr.skip()
     df = dm.read_csv(raw["path"])
@@ -371,6 +362,7 @@ def suggest_task(raw: dict | None, target: str):
 
 
 def prepare_data(raw, target, task, exclude, seed, image_size, max_onehot, scaling, drop_duplicates, receta=None):
+    """Prepara las particiones 80/10/10 sin data leakage y genera la ficha resumen."""
     if not raw:
         raise gr.Error("Primero carga un dataset")
     n_cambios = 0
@@ -517,15 +509,6 @@ WEB_SOURCE_CHOICES = [
     ("Wikipedia (ES/EN)", "wikipedia"),
 ]
 WEB_SOURCE_DEFAULTS = ["owid", "worldbank", "uci", "openml", "huggingface"]
-
-
-def _ocultar_web():
-    return (
-        None,
-        "",
-        gr.update(choices=[], value=None, visible=False),
-        gr.update(visible=False),
-    )
 
 
 def _web_preview_html(
@@ -816,6 +799,7 @@ def ejecutar_enriquecimiento_ui(
 
 
 def split_distribution(bundle: dm.DataBundle) -> pd.DataFrame:
+    """Resume el tamaño y distribución de Train, Validation y Test."""
     if bundle.task == "regression":
         rows = []
         for s in ("train", "val", "test"):
@@ -830,6 +814,7 @@ def split_distribution(bundle: dm.DataBundle) -> pd.DataFrame:
 
 
 def apply_preset(source_type: str, builtin_name: str):
+    """Carga los hiperparámetros sugeridos según la fuente seleccionada."""
     hp = PRESETS.get(builtin_name, DEFAULT_HPARAMS) if source_type == SOURCE_BUILTIN else DEFAULT_HPARAMS
     return (
         hp["learning_rate"], hp["batch_size"], hp["epochs"], hp["optimizer"], hp["weight_decay"],
@@ -850,6 +835,7 @@ def improvement_values(hp: dict) -> tuple:
 
 
 def improvement_kwargs(batch_norm, scheduler, grad_clip, class_weights, augment) -> dict:
+    """Normaliza los controles de estabilidad de entrenamiento a un diccionario para TrainConfig."""
     return {
         "batch_norm": bool(batch_norm),
         "lr_scheduler": "plateau" if scheduler else "none",
@@ -918,6 +904,7 @@ def loss_frame(history) -> pd.DataFrame:
 
 
 def status_text(history, max_epochs: int, task: str, done: bool = False, result=None) -> str:
+    """Formatea el progreso por época y el mejor resultado observado en validación."""
     if not history:
         return "Preparando el entrenamiento…"
     last = history[-1]
@@ -938,6 +925,7 @@ def status_text(history, max_epochs: int, task: str, done: bool = False, result=
 def run_training(bundle, lr, batch_size, epochs, optimizer, weight_decay, hidden, dropout, patience, seed,
                  request: gr.Request, batch_norm=False, scheduler=False, grad_clip=0.0, class_weights=False,
                  augment=False):
+    """Ejecuta el entrenamiento manual en segundo plano y transmite épocas en vivo a la UI."""
     if bundle is None:
         raise gr.Error("Primero prepara los datos en la pestaña 1")
     try:
@@ -1003,6 +991,7 @@ def run_training(bundle, lr, batch_size, epochs, optimizer, weight_decay, hidden
 
 
 def stop_training(request: gr.Request):
+    """Solicita detener el entrenamiento o búsqueda activa de la sesión al finalizar la época."""
     session = getattr(request, "session_hash", None) or "local"
     if session in _STOP_EVENTS:
         _STOP_EVENTS[session].set()
@@ -1162,6 +1151,7 @@ def run_search(
 
 
 def evaluate(bundle, result, hp, runs):
+    """Evalúa el modelo entrenado una sola vez sobre el Test Set sellado y registra la corrida."""
     n_out = 9
     if bundle is None or result is None:
         return (gr.skip(),) * n_out
@@ -1247,6 +1237,7 @@ def _guardar_historial_corridas(runs: list[dict[str, Any]]) -> None:
 
 
 def load_saved_benchmarks() -> str:
+    """Lee las tablas reproducibles de benchmarks guardadas en disco."""
     partes: list[str] = []
     path = RESULTS_DIR / "benchmarks.md"
     if path.exists():
@@ -1265,6 +1256,7 @@ def load_saved_benchmarks() -> str:
 
 
 def show_sample(bundle, eval_res, idx):
+    """Muestra un ejemplo del Test Set junto con su valor real y predicción del modelo."""
     if bundle is None or eval_res is None:
         raise gr.Error("Entrena y evalúa un modelo primero")
     n = len(bundle.y_test)
@@ -1291,6 +1283,7 @@ def show_sample(bundle, eval_res, idx):
 
 
 def random_index(bundle):
+    """Devuelve un índice aleatorio válido dentro del Test Set del bundle."""
     if bundle is None:
         raise gr.Error("Prepara los datos primero")
     return int(np.random.default_rng().integers(len(bundle.y_test)))
@@ -1397,6 +1390,7 @@ def chat_aplicar(prop, prioridad_elegida, raw, exclude, history):
 
 
 def chat_descartar(history):
+    """Descarta la propuesta pendiente del chat sin modificar la configuración actual."""
     history = [*(history or []), {"role": "assistant", "content": "De acuerdo, no cambio nada."}]
     return None, gr.update(visible=False), history
 
@@ -1619,6 +1613,7 @@ def _sync_nav_and_missing(
 
 
 def build_demo() -> gr.Blocks:
+    """Construye la aplicación Gradio completa con flujo guiado, biblioteca, benchmarks y asistente."""
     with gr.Blocks(
         title="AutoML Harness",
         theme=ui_theme.build_theme(),
@@ -2239,7 +2234,7 @@ def build_demo() -> gr.Blocks:
                 "Las métricas aparecen al terminar el entrenamiento.", None, oculto, oculto, oculto, None,
             )
 
-        for trigger in (load_btn.click, builtin.change):
+        for trigger in (load_btn.click, builtin.change, upload.upload):
             trigger(load_source, [source, builtin, upload], load_outputs).then(
                 apply_preset, [source, builtin], hp_outputs
             ).then(_ocultar_asistente, None, asist_reset).then(

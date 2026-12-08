@@ -7,6 +7,7 @@ import io
 import json
 import re
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import numpy as np
@@ -680,23 +681,27 @@ def buscar_datasets_web(
         else:
             raise ValueError(f"Modo de búsqueda desconocido: {modo}")
 
-    todos: list[dict[str, Any]] = []
-    for key in activas:
+    def _consultar_fuente(key: str) -> list[dict[str, Any]]:
         try:
             if key == "wikipedia":
-                todos.extend(
-                    _buscar_wikipedia_bilingue(
-                        texto_in, limite_paginas=max(3, limite_por_fuente), cache=cache_obj, fetcher=fetcher, timeout=timeout
-                    )
+                return _buscar_wikipedia_bilingue(
+                    texto_in, limite_paginas=max(3, limite_por_fuente), cache=cache_obj, fetcher=fetcher, timeout=timeout
                 )
-            elif key in catalogo_fns:
-                todos.extend(
-                    catalogo_fns[key](
-                        texto_in, limite=limite_por_fuente, cache=cache_obj, fetcher=fetcher, timeout=timeout
-                    )
+            if key in catalogo_fns:
+                return catalogo_fns[key](
+                    texto_in, limite=limite_por_fuente, cache=cache_obj, fetcher=fetcher, timeout=timeout
                 )
         except FuenteError:
-            pass
+            return []
+        return []
+
+    todos: list[dict[str, Any]] = []
+    if len(activas) > 1:
+        with ThreadPoolExecutor(max_workers=min(5, len(activas))) as ex:
+            for bloque in ex.map(_consultar_fuente, activas):
+                todos.extend(bloque)
+    elif activas:
+        todos.extend(_consultar_fuente(activas[0]))
 
     # Fallback automático a Wikipedia solo si venía de modo="auto" sin selección manual
     if fuentes_sel is None and (modo or "auto").strip().lower() == "auto" and "wikipedia" not in activas and len(todos) < 3:
@@ -782,13 +787,29 @@ def agregar_covariables_pais(
     out["_k_code"] = out[code_col].astype(str).str.strip().str.upper()
     out["_k_year"] = pd.to_numeric(out[year_col], errors="coerce").astype("Int64")
     skip_set = {s.upper() for s in skip_indicadores}
+    pendientes = [
+        (cov_id, cov_name)
+        for cov_id, cov_name in WB_COVARIABLES
+        if cov_id.upper() not in skip_set and cov_name not in out.columns
+    ]
+    if not pendientes:
+        return out.drop(columns=["_k_code", "_k_year"])
 
-    for cov_id, cov_name in WB_COVARIABLES:
-        if cov_id.upper() in skip_set or cov_name in out.columns:
-            continue
+    def _bajar(item: tuple[str, str]) -> list[dict[str, Any]] | None:
+        cov_id, _ = item
         try:
-            rows = _descargar_wb_indicador(cov_id, cache=cache_obj, fetcher=fetcher, timeout=timeout)
+            return _descargar_wb_indicador(cov_id, cache=cache_obj, fetcher=fetcher, timeout=timeout)
         except FuenteError:
+            return None
+
+    if len(pendientes) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(pendientes))) as ex:
+            descargas = list(ex.map(_bajar, pendientes))
+    else:
+        descargas = [_bajar(pendientes[0])]
+
+    for (_, cov_name), rows in zip(pendientes, descargas):
+        if not rows:
             continue
         pares: list[dict[str, Any]] = []
         for r in rows:

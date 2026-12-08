@@ -28,6 +28,8 @@ from asistente.perfil import Hallazgo, detectar_hallazgos, perfil_dataset
 from intake.context_loader import get_context
 from intake.llm_client import ollama_estado, ollama_healthy, ollama_host, ollama_model, opciones_contexto, resolve_provider
 
+__all__ = ["ollama_estado", "ollama_healthy", "revisar"]
+
 MAX_HALLAZGOS_LLM = 15
 MAX_EXPLICACION = 320
 MAX_RESUMEN = 700

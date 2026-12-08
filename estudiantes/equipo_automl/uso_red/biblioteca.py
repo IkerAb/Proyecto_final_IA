@@ -120,6 +120,7 @@ def guardar_modelo(
     origen: str = "manual",
     directorio: str | Path | None = None,
     nombre: str | None = None,
+    ficha: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Exporta ``bundle + result`` a un ``.zip`` persistente y lo registra en ``catalogo.json``."""
     root = _dir(directorio)
@@ -138,9 +139,10 @@ def guardar_modelo(
         model=result.model,
         engine=engine,
         nombre=nombre,
+        ficha=ficha,
     )
-    ficha = _leer_ficha_zip(destino) or {}
-    entrada = _entrada_desde_ficha(ficha, archivo, origen=origen, entry_id=f"{stamp}_{uid}")
+    ficha_res = ficha if ficha is not None else (_leer_ficha_zip(destino) or {})
+    entrada = _entrada_desde_ficha(ficha_res, archivo, origen=origen, entry_id=f"{stamp}_{uid}")
 
     catalogo = [e for e in _leer_catalogo(root) if (root / str(e.get("archivo") or "")).is_file()]
     catalogo.insert(0, entrada)

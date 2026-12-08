@@ -157,6 +157,7 @@ def ejemplos_preguntas(esquema: dict[str, Any] | None) -> list[tuple[str, str]]:
 
 
 def saludo(predictor: Any) -> str:
+    """Genera el mensaje de bienvenida contextualizado con ejemplos reales del modelo activo."""
     if predictor is None:
         return "Carga un modelo arriba y luego cuéntame el caso con tus palabras."
     if predictor.tipo != "tabular":
@@ -224,6 +225,7 @@ def _describir_entradas(entradas: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def interpretar_con_qwen(mensaje: str, entradas: list[dict[str, Any]], caso: dict[str, Any],
                          historial: list[dict[str, Any]] | None, clases: list[str] | None = None) -> dict[str, Any]:
+    """Solicita al LLM local la intención, columna objetivo y valores citados literalmente."""
     previos = [m for m in (historial or []) if m.get("role") == "user"][-MAX_TURNOS_HISTORIAL:]
     payload_user: dict[str, Any] = {
         "datos_que_pide": _describir_entradas(entradas),

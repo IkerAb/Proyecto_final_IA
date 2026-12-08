@@ -17,7 +17,7 @@ import ui_theme
 from uso_red import biblioteca
 
 
-def test_biblioteca_persistencia_carga_y_eliminacion(tmp_path):
+def test_biblioteca_persistencia_carga_y_eliminacion(tmp_path, monkeypatch):
     bundle = dm.load_builtin("Iris", seed=42)
     bundle.report["dataset"] = "Iris"
     cfg = engine.TrainConfig(
@@ -52,6 +52,17 @@ def test_biblioteca_persistencia_carga_y_eliminacion(tmp_path):
 
     pred2 = uso_red_ui._a_gradio(biblioteca.cargar_modelo, opts[0][1], engine=engine, directorio=bib_dir)
     assert pred2.predecir(pred2.ejemplo()).clase in bundle.class_names
+
+    # Reutilización de ficha precalculada evita re-evaluar Test al guardar
+    llamadas = []
+    monkeypatch.setattr(metrics, "evaluate_test", lambda *a, **k: llamadas.append(1) or {})
+    meta_reuso = biblioteca.guardar_modelo(
+        bundle, res, engine=engine, origen="Reuso", directorio=bib_dir, ficha=pred.ficha
+    )
+    assert llamadas == []
+    assert meta_reuso["origen"] == "Reuso"
+    assert meta_reuso["metrica_txt"] == meta["metrica_txt"]
+    assert biblioteca.eliminar_modelo(meta_reuso["id"], directorio=bib_dir) is True
 
     # Seguridad: bloquear path traversal fuera de la biblioteca
     with pytest.raises(ValueError, match="no permitida"):
@@ -119,8 +130,10 @@ def test_sensitivity_from_table_y_pipeline_strip():
     assert list(sens.columns) == busqueda.SENSITIVITY_COLUMNS
     assert not sens.empty
 
-    s0 = ui_theme.render_masthead()
-    assert "AutoML Harness" in s0 and "tip-pop" in s0 and ">i<" in s0
+    llm_ok = ui_theme.render_llm_status({"servidor": True, "modelo_listo": True, "modelo": "qwen2.5:3b"})
+    assert "Qwen local listo (qwen2.5:3b)" in llm_ok and "tip-pop" in llm_ok and ">i<" in llm_ok
+    llm_off = ui_theme.render_llm_status({"servidor": False, "modelo_listo": False, "modelo": "qwen2.5:3b"}, compact=True)
+    assert "modo básico sin LLM" in llm_off and "lp-chip--warn" in llm_off
     assert "dark" in ui_theme.DARK_HEAD
     assert ui_theme.PALETTE["code_fg"] in ui_theme.APP_CSS
     assert ui_theme.PALETTE["code_bg"] in ui_theme.APP_CSS
@@ -164,8 +177,10 @@ def test_sensitivity_from_table_y_pipeline_strip():
     )
     assert ent_bib["metrica_txt"] == "accuracy = 96.2%"
 
-    hero = ui_theme.render_launchpad_hero(n_saved=3, n_runs=7)
-    assert "AutoML Harness" in hero and ">3<" in hero and ">7<" in hero
+    hero = ui_theme.render_launchpad_hero(
+        n_saved=3, n_runs=7, llm_estado={"servidor": True, "modelo_listo": True, "modelo": "qwen2.5:3b"}
+    )
+    assert "AutoML Harness" in hero and ">3<" in hero and ">7<" in hero and "qwen2.5:3b" in hero
     card = ui_theme.render_hub_card("FLUJO", "Entrenar <x>", "Desc & detalle", ["01 Datos"], "Ayuda")
     assert "Entrenar &lt;x&gt;" in card and "Desc &amp; detalle" in card and ">i<" in card
     sh_pend = ui_theme.render_stage_header("PASO 01", "Datos", "Ayuda")
@@ -176,11 +191,6 @@ def test_sensitivity_from_table_y_pipeline_strip():
     assert "TRAIN" in sh_ready and "accuracy 95.0%" in sh_ready
     crumb = ui_theme.render_view_breadcrumb("BIBLIOTECA", "Modelos", "Sub")
     assert "BIBLIOTECA" in crumb and "Modelos" in crumb
-
-    g_html, g_btn, g_next = ui_theme.render_guide_bar(raw={"name": "Iris"}, bundle=bundle, active_tab="datos")
-    assert "Paso 1 completado" in g_html
-    assert g_btn["visible"] is True and "Continuar a 2 · Entrenar" in g_btn["value"]
-    assert g_next == "entrenar"
 
     assert len(ui_theme.advertencias_preprocesamiento("none", 30, False)) == 3
     w_tr = ui_theme.advertencias_entrenamiento(bundle, 0.2, 8, 10, "256, 256", 0.6, 0.1, 20, True, True, True)

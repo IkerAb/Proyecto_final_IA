@@ -53,6 +53,8 @@ TRIAL_COLUMNS = [
 
 @dataclass
 class Trial:
+    """Resumen de un intento evaluado durante la búsqueda de hiperparámetros."""
+
     number: int
     hparams: dict[str, Any]
     best_val_loss: float
@@ -66,6 +68,7 @@ class Trial:
     task: str = ""
 
     def row(self) -> dict[str, Any]:
+        """Convierte el intento en una fila tabular formateada para la UI."""
         hp = self.hparams
         shown_metric = self.score if self.scoring != "val_loss" and not math.isnan(self.score) else self.val_metric
         is_acc_metric = self.scoring == "val_loss" and self.task == "classification" and not math.isnan(shown_metric)
@@ -91,6 +94,8 @@ class Trial:
 
 @dataclass
 class SearchResult:
+    """Resultado completo de Auto-Train con el historial de intentos y el modelo ganador."""
+
     trials: list[Trial]
     best: Trial | None
     best_result: Any  # TrainResult del ganador (modelo con sus mejores pesos cargados)

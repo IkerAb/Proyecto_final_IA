@@ -97,26 +97,36 @@ def describir(predictor: Predictor | None) -> str:
 
 
 def usar_sesion(bundle: Any, result: Any, engine: Any = None) -> Predictor:
+    """Construye un :class:`Predictor` listo para inferir a partir de la sesión entrenada."""
     if bundle is None or result is None:
         raise ValueError("Primero prepara los datos y entrena un modelo (pestañas 1 y 2).")
     return Predictor.desde_sesion(bundle, result.model, engine=engine)
 
 
-def exportar_sesion(bundle: Any, result: Any, engine: Any = None) -> Path:
+def exportar_sesion(
+    bundle: Any,
+    result: Any,
+    engine: Any = None,
+    *,
+    ficha: dict[str, Any] | None = None,
+) -> Path:
+    """Exporta el modelo de la sesión actual a un ``.zip`` temporal reutilizando ``ficha`` si se provee."""
     if bundle is None or result is None:
         raise ValueError("Primero prepara los datos y entrena un modelo (pestañas 1 y 2).")
     destino = Path(tempfile.mkdtemp(prefix="automl_modelo_"))
     _TEMP_DIRS.append(destino)
-    return paquete.exportar(bundle, result.checkpoint_path, destino, model=result.model, engine=engine)
+    return paquete.exportar(bundle, result.checkpoint_path, destino, model=result.model, engine=engine, ficha=ficha)
 
 
 def predecir_valores(predictor: Predictor | None, valores: dict[str, Any]) -> Prediccion:
+    """Ejecuta una predicción puntual para un diccionario de valores."""
     if predictor is None:
         raise ValueError("Carga un modelo primero.")
     return predictor.predecir(valores)
 
 
 def probabilidades(pred: Prediccion) -> dict[str, float] | None:
+    """Devuelve el diccionario de probabilidades de clase o ``None`` en regresión."""
     return dict(pred.probabilidades) if pred.probabilidades else None
 
 
@@ -181,6 +191,7 @@ def pista(predictor: Predictor | None, columna: str | None) -> str:
 
 
 def comparar(predictor: Predictor | None, valores: dict[str, Any], columna: str | None, nuevo: Any) -> str:
+    """Compara la predicción al modificar una sola columna respecto a la fila actual."""
     if predictor is None:
         raise ValueError("Carga un modelo primero.")
     if not columna:
@@ -462,12 +473,13 @@ def construir(
                     engine=eng,
                     origen=origen_txt,
                     directorio=_bib_dir(),
+                    ficha=predictor.ficha,
                 )
                 zip_path = Path(entrada["ruta_zip"])
                 predictor.ruta = zip_path
                 nota_bib = f"Red guardada automáticamente en biblioteca (`{zip_path.name}`)."
             except Exception:
-                zip_path = exportar_sesion(bundle, result, eng)
+                zip_path = exportar_sesion(bundle, result, eng, ficha=predictor.ficha)
                 nota_bib = ""
             dd_upd, tbl_df, bib_msg = _bib_estado(nota_bib)
             return (*_cargar(predictor), str(zip_path), dd_upd, tbl_df, bib_msg)
