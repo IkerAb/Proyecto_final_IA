@@ -2,8 +2,19 @@
 
 from __future__ import annotations
 
+from enriquecimiento.catalogos import (
+    buscar_datasets_web,
+    descargar_dataset_web,
+    expandir_consulta_en,
+    parse_arff,
+)
 from enriquecimiento.diagnostico import MIN_RELEVANCIA, PlanEnriquecimiento, PropuestaVariable
-from enriquecimiento.fuentes import FuenteBloqueadaError, FuenteError, validar_url_publica
+from enriquecimiento.fuentes import (
+    FuenteBloqueadaError,
+    FuenteError,
+    buscar_tablas_web,
+    validar_url_publica,
+)
 from enriquecimiento.pipeline import (
     ReporteColumna,
     ResultadoEnriquecimiento,
@@ -20,8 +31,13 @@ __all__ = [
     "PropuestaVariable",
     "ReporteColumna",
     "ResultadoEnriquecimiento",
+    "buscar_datasets_web",
+    "buscar_tablas_web",
+    "descargar_dataset_web",
     "diagnosticar_enriquecimiento",
     "ejecutar_enriquecimiento",
+    "expandir_consulta_en",
     "guardar_resultado",
+    "parse_arff",
     "validar_url_publica",
 ]

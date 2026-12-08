@@ -6,7 +6,8 @@
   con avisos de fiabilidad. No usa el LLM: el LLM lo llama como herramienta desde su propia rama.
 """
 
+from uso_red import biblioteca
 from uso_red.paquete import construir_ficha, exportar
 from uso_red.predictor import Aviso, Comparacion, Prediccion, Predictor
 
-__all__ = ["Aviso", "Comparacion", "Prediccion", "Predictor", "construir_ficha", "exportar"]
+__all__ = ["Aviso", "Comparacion", "Prediccion", "Predictor", "biblioteca", "construir_ficha", "exportar"]

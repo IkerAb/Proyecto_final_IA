@@ -11,6 +11,7 @@ Incluye:
 from __future__ import annotations
 
 import hashlib
+import io
 import ipaddress
 import json
 import re
@@ -532,3 +533,108 @@ def buscar_candidatos_wikipedia(
             cache.set("doc", page_url, doc.to_cache_dict())
         docs.append(doc)
     return docs
+
+
+def _limpiar_tabla_web(df: pd.DataFrame) -> pd.DataFrame:
+    """Quita anotaciones tipo ``[1]`` o espacios extra de celdas y encabezados."""
+    out = df.copy()
+    out.columns = [re.sub(r"\[[^\]]+\]", "", str(c)).strip() or f"col_{i}" for i, c in enumerate(out.columns)]
+    for col in out.columns:
+        if out[col].dtype == object:
+            out[col] = out[col].map(
+                lambda v: re.sub(r"\[[^\]]+\]", "", v).strip() if isinstance(v, str) else v
+            )
+    return out
+
+
+def buscar_tablas_web(
+    consulta_o_url: str,
+    *,
+    modo: str = "wikipedia",
+    idioma: str = "es",
+    limite_paginas: int = 3,
+    cache: CacheDisco | None = None,
+    fetcher: FetcherFn | None = None,
+    timeout: float = 15.0,
+) -> list[dict[str, Any]]:
+    """Busca datasets tabulares en Wikipedia o descarga una tabla/CSV desde una URL pública."""
+    texto_in = (consulta_o_url or "").strip()
+    if not texto_in:
+        raise ValueError("Escribe un tema para buscar o pega una URL pública.")
+
+    cache_obj = cache if cache is not None else CacheDisco()
+    usar_url = modo == "url" or texto_in.lower().startswith(("http://", "https://"))
+    encontradas: list[dict[str, Any]] = []
+
+    if usar_url:
+        clean_url = validar_url_publica(texto_in)
+        body, ctype, _ = _descargar_texto(
+            clean_url, namespace="raw_dataset_url", cache=cache_obj, fetcher=fetcher, timeout=timeout
+        )
+        es_csv = (
+            "csv" in ctype.lower()
+            or "tab-separated" in ctype.lower()
+            or clean_url.lower().split("?", 1)[0].endswith((".csv", ".tsv"))
+            or ("<html" not in body[:400].lower() and "<table" not in body[:800].lower())
+        )
+        if es_csv:
+            try:
+                sep = "\t" if clean_url.lower().split("?", 1)[0].endswith(".tsv") or "tab-separated" in ctype.lower() else None
+                df_csv = pd.read_csv(io.StringIO(body), sep=sep, engine="python" if sep is None else "c")
+            except Exception as exc:
+                raise FuenteError(f"No se pudo interpretar la respuesta como CSV/tabla: {exc}") from exc
+            if len(df_csv) < 3 or df_csv.shape[1] < 2:
+                raise FuenteError("La tabla descargada tiene muy pocas filas o columnas útiles.")
+            df_clean = _limpiar_tabla_web(df_csv)
+            nombre = Path(urllib.parse.urlparse(clean_url).path).stem or "dataset_web"
+            encontradas.append(
+                {
+                    "id": "url_0",
+                    "etiqueta": f"{nombre} — CSV público ({len(df_clean)} filas × {df_clean.shape[1]} cols)",
+                    "titulo": nombre,
+                    "url": clean_url,
+                    "filas": int(len(df_clean)),
+                    "columnas": int(df_clean.shape[1]),
+                    "df": df_clean,
+                }
+            )
+            return encontradas
+
+        doc = extraer_texto_y_tablas_html(body, url=clean_url)
+        docs = [doc]
+    else:
+        docs = buscar_candidatos_wikipedia(
+            texto_in,
+            "",
+            idioma=idioma,
+            limite=limite_paginas,
+            cache=cache_obj,
+            fetcher=fetcher,
+            timeout=timeout,
+        )
+
+    idx = 0
+    for doc in docs:
+        if doc.tipo_pagina == "disambiguation":
+            continue
+        for t_idx, tbl in enumerate(doc.tablas):
+            if len(tbl) < 3 or tbl.shape[1] < 2:
+                continue
+            df_clean = _limpiar_tabla_web(tbl)
+            cols_preview = ", ".join(str(c) for c in list(df_clean.columns)[:4])
+            etiqueta = (
+                f"{doc.titulo or 'Tabla'} (#{t_idx + 1}: {len(df_clean)}×{df_clean.shape[1]} · {cols_preview})"
+            )
+            encontradas.append(
+                {
+                    "id": f"tbl_{idx}",
+                    "etiqueta": etiqueta,
+                    "titulo": doc.titulo or f"tabla_{idx}",
+                    "url": doc.url,
+                    "filas": int(len(df_clean)),
+                    "columnas": int(df_clean.shape[1]),
+                    "df": df_clean,
+                }
+            )
+            idx += 1
+    return encontradas

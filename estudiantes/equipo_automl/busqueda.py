@@ -756,20 +756,11 @@ def _spearman_abs(xs: list[float], ys: list[float]) -> float:
     return abs(float((rx * ry).sum() / denom)) if denom > 1e-12 else 0.0
 
 
-def analyze_trials(trials: list[Trial]) -> list[dict[str, Any]]:
-    """Mide cuánto influyó cada hiperparámetro en Validation (|Spearman| o eta²)."""
-    if len(trials) < 3:
+def _compute_sensitivity_rows(records: list[tuple[dict[str, Any], float]]) -> list[dict[str, Any]]:
+    """Calcula impacto (|Spearman| para numéricos, eta² para categóricos) sobre ``records``."""
+    if len(records) < 3:
         return []
-    scoring = trials[0].scoring
-    valid: list[tuple[Trial, float]] = []
-    for t in trials:
-        val = -t.best_val_loss if scoring == "val_loss" else t.score
-        if not math.isnan(val):
-            valid.append((t, float(val)))
-    if len(valid) < 3:
-        return []
-
-    ys = [v for _, v in valid]
+    ys = [v for _, v in records]
     y_arr = np.asarray(ys, dtype=float)
     y_mean = float(y_arr.mean())
     ss_total = float(((y_arr - y_mean) ** 2).sum())
@@ -779,7 +770,7 @@ def analyze_trials(trials: list[Trial]) -> list[dict[str, Any]]:
     report: list[dict[str, Any]] = []
 
     for param in numeric_params:
-        vals = [float(t.hparams.get(param, 0.0)) for t, _ in valid]
+        vals = [float(hp.get(param, 0.0)) for hp, _ in records]
         if len(set(vals)) < 2:
             continue
         best_idx = int(np.argmax(y_arr))
@@ -795,10 +786,10 @@ def analyze_trials(trials: list[Trial]) -> list[dict[str, Any]]:
 
     for param in cat_params:
         groups: dict[str, list[float]] = {}
-        for t, y_val in valid:
-            raw = t.hparams.get(param)
+        for hp, y_val in records:
+            raw = hp.get(param)
             if param == "hidden_layers":
-                key = "-".join(map(str, raw)) if raw else "lineal"
+                key = "-".join(map(str, raw)) if isinstance(raw, (list, tuple)) else (str(raw) if raw else "lineal")
             else:
                 key = str(raw)
             groups.setdefault(key, []).append(y_val)
@@ -822,3 +813,55 @@ def analyze_trials(trials: list[Trial]) -> list[dict[str, Any]]:
 
     report.sort(key=lambda r: r["impact"], reverse=True)
     return report
+
+
+def analyze_trials(trials: list[Trial]) -> list[dict[str, Any]]:
+    """Mide cuánto influyó cada hiperparámetro en Validation (|Spearman| o eta²)."""
+    if len(trials) < 3:
+        return []
+    scoring = trials[0].scoring
+    valid: list[tuple[dict[str, Any], float]] = []
+    for t in trials:
+        val = -t.best_val_loss if scoring == "val_loss" else t.score
+        if not math.isnan(val):
+            valid.append((t.hparams, float(val)))
+    return _compute_sensitivity_rows(valid)
+
+
+SENSITIVITY_COLUMNS = ["hiperparámetro", "impacto (0–1)", "mejor valor observado"]
+
+
+def sensitivity_from_table(df: Any) -> Any:
+    """Calcula sensibilidad de hiperparámetros a partir del DataFrame de ``trials_table`` para la UI."""
+    import pandas as pd
+
+    if df is None or not isinstance(df, pd.DataFrame) or len(df) < 3:
+        return pd.DataFrame(columns=SENSITIVITY_COLUMNS)
+    records: list[tuple[dict[str, Any], float]] = []
+    for _, row in df.iterrows():
+        try:
+            loss = float(row.get("val loss", float("nan")))
+        except (TypeError, ValueError):
+            continue
+        if math.isnan(loss):
+            continue
+        hp = {
+            "learning_rate": row.get("lr", 0.0),
+            "batch_size": row.get("batch", 0),
+            "hidden_layers": row.get("capas", "lineal"),
+            "dropout": row.get("dropout", 0.0),
+            "weight_decay": row.get("L2", 0.0),
+            "batch_norm": row.get("batchnorm", "no"),
+            "lr_scheduler": row.get("scheduler", "none"),
+            "class_weights": row.get("pesos", "no"),
+        }
+        records.append((hp, -loss))
+    rows = [
+        {
+            "hiperparámetro": r["param"],
+            "impacto (0–1)": r["impact"],
+            "mejor valor observado": str(r["best_value"]),
+        }
+        for r in _compute_sensitivity_rows(records)
+    ]
+    return pd.DataFrame(rows, columns=SENSITIVITY_COLUMNS)

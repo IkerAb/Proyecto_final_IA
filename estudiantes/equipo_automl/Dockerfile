@@ -7,6 +7,7 @@ ENV PYTHONUNBUFFERED=1 \
     GRADIO_SERVER_NAME=0.0.0.0 \
     GRADIO_SERVER_PORT=7860 \
     GRADIO_ANALYTICS_ENABLED=False \
+    GRADIO_TEMP_DIR=/tmp/gradio \
     INTAKE_LLM_PROVIDER=mock
 
 WORKDIR /app
@@ -20,12 +21,13 @@ RUN pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu \
 COPY . .
 
 # Las pruebas corren durante el build: si el pipeline de datos se rompe, la imagen no se construye
-RUN python -m pytest -q && rm -rf .pytest_cache checkpoints/*.pt
+RUN python -m pytest -q && rm -rf .pytest_cache checkpoints/*.pt checkpoints/biblioteca /tmp/gradio /tmp/automl_*
 
 # La app no corre como root. UID 1000 coincide con el usuario típico de Linux, así los volúmenes
-# montados (checkpoints/ y resultados/) siguen siendo escribibles desde el host.
+# montados (checkpoints/ y resultados/) y /tmp/gradio siguen siendo escribibles desde el host/UI.
 RUN useradd --create-home --uid 1000 automl \
- && chown -R automl:automl /app/checkpoints /app/resultados
+ && mkdir -p /tmp/gradio /app/checkpoints/biblioteca \
+ && chown -R automl:automl /app/checkpoints /app/resultados /tmp/gradio
 USER automl
 
 EXPOSE 7860

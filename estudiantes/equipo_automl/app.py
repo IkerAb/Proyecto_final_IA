@@ -31,6 +31,7 @@ import busqueda
 import data_manager as dm
 import enriquecimiento
 import metrics
+import ui_theme
 from asistente.acciones import Accion, Receta, accion_para, aplicar_receta, consecuencia
 from asistente.chat import PRIORIDADES, contexto_sesion, describir_propuesta, responder
 from asistente.decision import revisar
@@ -41,12 +42,13 @@ from intake.context_loader import get_context
 from intake.lectura import TEXT_SUFFIXES
 from presets import DEFAULT_HPARAMS, PRESETS, load_engine, parse_hidden_layers
 from asistente import preguntas_ui
-from uso_red import ui as uso_red_ui
+from uso_red import biblioteca, ui as uso_red_ui
 
 ROOT = Path(__file__).resolve().parent
 CHECKPOINT_DIR = ROOT / "checkpoints"
 RESULTS_DIR = ROOT / "resultados"
-SOURCE_BUILTIN, SOURCE_UPLOAD = "Dataset incluido", "Subir archivo"
+RUNS_HISTORY_FILE = RESULTS_DIR / "historial_corridas.json"
+SOURCE_BUILTIN, SOURCE_UPLOAD, SOURCE_WEB = "Dataset incluido", "Subir archivo", "Buscar en la web"
 TASK_CHOICES = [("Clasificación", "classification"), ("Regresión", "regression")]
 RUN_COLUMNS = [
     "hora", "dataset", "tarea", "lr", "batch", "optim", "capas", "dropout", "L2",
@@ -183,7 +185,7 @@ def _format_intake_note(result: Any, resolved: Path) -> str:
         if result.llm.get("fallback"):
             note += " · LLM: mock/fallback (Ollama no disponible)"
         parts.append(note)
-    warns = [f"- ⚠️ {w.get('detail')}" for w in (result.warnings or []) if w.get("detail")]
+    warns = [f"- Aviso: {w.get('detail')}" for w in (result.warnings or []) if w.get("detail")]
     if warns:
         parts.append("**Avisos de intake:**\n" + "\n".join(warns))
     return "\n\n".join(parts)
@@ -410,11 +412,11 @@ def prepare_data(raw, target, task, exclude, seed, image_size, max_onehot, scali
         f"salidas **{bundle.n_outputs}**\n"
         f"- Partición (semilla {bundle.seed}): Train **{sizes['train']}** · Val **{sizes['val']}** · "
         f"Test **{sizes['test']}**\n"
-        f"- Sin data leakage: particiones disjuntas ✅ · estadísticos ajustados solo con las "
-        f"{leak['filas_usadas_para_ajustar']} filas de Train ✅"
+        f"- Sin data leakage: particiones disjuntas · estadísticos ajustados solo con las "
+        f"{leak['filas_usadas_para_ajustar']} filas de Train"
     )
     if n_cambios:
-        md += f"\n- 🧠 Se aplicaron {n_cambios} cambio(s) aceptado(s) del asistente (ver `receta_asistente` en el reporte)"
+        md += f"\n- Se aplicaron {n_cambios} cambio(s) aceptado(s) del asistente (ver `receta_asistente` en el reporte)"
     for aviso in bundle.report.get("avisos", []):
         md += f"\n- ⚠️ {aviso}"
     return bundle, md, bundle.report, split_distribution(bundle)
@@ -442,11 +444,11 @@ def revisar_datos(raw, target):
     meta = rev["llm"]
     quien = (f"Qwen local (`{meta.get('model')}`)" if meta.get("provider") == "ollama"
              else f"reglas automáticas ({meta.get('motivo', 'sin LLM')})")
-    md = f"### 🧠 Lo que ve el asistente\n{rev['resumen']}\n\n_Decide: {quien}._"
+    md = f"### Lo que ve el asistente\n{rev['resumen']}\n\n_Decide: {quien}._"
     if rev["automatico"]:
         md += "\n\n**Lo resuelvo yo, sin cambiar tu archivo:**\n" + "\n".join(f"- {a}" for a in rev["automatico"])
     if not (rev["propuestas"] or rev["preguntas"] or rev["preguntas_opcionales"]):
-        md += "\n\n✅ No hay nada que tengas que decidir. Puedes preparar los datos."
+        md += "\n\nNo hay nada que tengas que decidir. Puedes preparar los datos."
 
     choices = [(f"{p['texto']} — {p['motivo']}".strip(" —"), p["id"]) for p in rev["propuestas"]]
     props = gr.update(choices=choices, value=[p["id"] for p in rev["propuestas"]], visible=bool(choices))
@@ -473,9 +475,9 @@ def aplicar_asistente(raw, rev, exclude, aceptadas, *respuestas):
     for p in rev["propuestas"]:
         if p["id"] in (aceptadas or []):
             receta.acciones.append(Accion.from_dict(p["accion"]))
-            lineas.append(f"- ✅ {p['texto']}")
+            lineas.append(f"- [Aceptado] {p['texto']}")
         else:
-            lineas.append(f"- ✖️ Rechazado: {p['texto']}")
+            lineas.append(f"- [Rechazado] {p['texto']}")
     hallazgos = {h["id"]: Hallazgo(**h) for h in rev["hallazgos"]}
     for hid, resp in zip(rev.get("slots", []), respuestas):
         if not resp:
@@ -483,10 +485,10 @@ def aplicar_asistente(raw, rev, exclude, aceptadas, *respuestas):
         h = hallazgos[hid]
         accion = accion_para(h, "sí" if resp == "Sí" else "no")
         if accion is None:
-            lineas.append(f"- 💬 «{h.columna}»: respondiste {resp}; no hace falta cambiar nada.")
+            lineas.append(f"- «{h.columna}»: respondiste {resp}; no hace falta cambiar nada.")
             continue
         receta.acciones.append(accion)
-        lineas.append(f"- ✅ «{h.columna}»: respondiste {resp}. {consecuencia(accion, dm.read_csv(raw['path']))}")
+        lineas.append(f"- [Aceptado] «{h.columna}»: respondiste {resp}. {consecuencia(accion, dm.read_csv(raw['path']))}")
     receta_dict = receta.to_dict()
     nuevas = [c for a in receta.acciones if a.op == "excluir_columnas" for c in a.args["columnas"]]
     exclude_value = list(dict.fromkeys([*(exclude or []), *nuevas]))
@@ -502,6 +504,101 @@ def _ocultar_enriquecimiento():
         gr.update(choices=[], value=[], visible=False),
         gr.update(visible=False),
         "",
+    )
+
+
+def _ocultar_web():
+    return (
+        None,
+        "",
+        gr.update(choices=[], value=None, visible=False),
+        gr.update(visible=False),
+    )
+
+
+def buscar_web_ui(modo: str, consulta_o_url: str):
+    """Busca datasets públicos en Hugging Face, OpenML, universidades (UCI/Oxford), Wikipedia o URL."""
+    try:
+        items = enriquecimiento.buscar_datasets_web(consulta_o_url, modo=modo)
+    except (ValueError, enriquecimiento.FuenteError) as exc:
+        raise gr.Error(str(exc)) from exc
+    if not items:
+        return (
+            None,
+            "No encontré datasets públicos para esa consulta. Prueba otro término o pega directo una URL `.csv`.",
+            gr.update(choices=[], value=None, visible=False),
+            gr.update(visible=False),
+        )
+    work = Path(tempfile.mkdtemp(prefix="automl_web_"))
+    _TEMP_DIRS.append(work)
+    payload: dict[str, dict[str, Any]] = {}
+    choices: list[tuple[str, str]] = []
+    fuentes_halladas: list[str] = []
+    for item in items:
+        meta = dict(item)
+        df_item = meta.pop("df", None)
+        fuente_lbl = str(meta.get("fuente") or "Web")
+        if fuente_lbl not in fuentes_halladas:
+            fuentes_halladas.append(fuente_lbl)
+        if isinstance(df_item, pd.DataFrame):
+            csv_p = work / f"{item['id']}.csv"
+            df_item.to_csv(csv_p, index=False, encoding="utf-8")
+            payload[item["id"]] = {
+                "path": str(csv_p),
+                "titulo": item["titulo"],
+                "url": item["url"],
+                "fuente": fuente_lbl,
+            }
+        else:
+            payload[item["id"]] = {
+                "item": meta,
+                "titulo": item["titulo"],
+                "url": item["url"],
+                "fuente": fuente_lbl,
+            }
+        choices.append((item["etiqueta"], item["id"]))
+    primero = items[0]
+    resumen_fuentes = ", ".join(fuentes_halladas[:4])
+    md = (
+        f"Encontré **{len(items)}** dataset(s) ({resumen_fuentes}). "
+        f"Mejor coincidencia: `{primero['titulo']}`. Elige uno e impórtalo."
+    )
+    return (
+        payload,
+        md,
+        gr.update(choices=choices, value=choices[0][1], visible=True),
+        gr.update(visible=True),
+    )
+
+
+def importar_tabla_web_ui(web_payload: dict[str, Any] | None, seleccionada: str | None):
+    """Carga (y descarga bajo demanda si aplica) el dataset web elegido en ``1 · Datos``."""
+    if not web_payload or not seleccionada or seleccionada not in web_payload:
+        raise gr.Error("Primero busca y elige un dataset de la lista.")
+    info = web_payload[seleccionada]
+    default_target: str | None = None
+    if info.get("path"):
+        path = Path(info["path"])
+        if not path.is_file():
+            raise gr.Error("El archivo temporal expiró; vuelve a buscar el dataset.")
+    else:
+        try:
+            df, default_target = enriquecimiento.descargar_dataset_web(info["item"])
+        except (ValueError, enriquecimiento.FuenteError) as exc:
+            raise gr.Error(str(exc)) from exc
+        work = Path(tempfile.mkdtemp(prefix="automl_web_dl_"))
+        _TEMP_DIRS.append(work)
+        path = work / "dataset_web.csv"
+        df.to_csv(path, index=False, encoding="utf-8")
+
+    fuente = info.get("fuente") or "fuente pública"
+    nota = f"_Importado de {fuente}: [{info['titulo']}]({info['url']})_"
+    return _preview_from_path(
+        path,
+        f"{info['titulo']} (web)",
+        kind="tabular",
+        intake_note=nota,
+        suggested_target=default_target,
     )
 
 
@@ -525,23 +622,31 @@ def diagnosticar_enriquecimiento_ui(
         "mejorar_train": "Faltan variables predictivas para entrenar",
         "responder_pregunta": "Falta dato externo para tu pregunta",
     }[plan.modo]
-    lineas = [f"### 🔍 {etiqueta_modo}", plan.resumen]
+    lineas = [f"### {etiqueta_modo}", plan.resumen]
+    detalles: list[str] = []
     if plan.propuestas:
-        lineas.append("\n**Variables verificadas por relevancia:**")
+        detalles.append("**Variables verificadas por relevancia:**")
         for p in plan.propuestas:
-            riesgo = f" · ⚠️ fuga temporal {p.riesgo_fuga_temporal}" if p.riesgo_fuga_temporal != "bajo" else ""
-            lineas.append(
+            riesgo = f" · fuga temporal {p.riesgo_fuga_temporal}" if p.riesgo_fuga_temporal != "bajo" else ""
+            detalles.append(
                 f"- `{p.nombre_columna}` (llave: `{p.columna_llave or 'URL'}`, tipo: `{p.tipo_entidad}`, "
                 f"relevancia {p.score_relevancia:.0%}{riesgo}): {p.justificacion_relevancia}"
             )
     if plan.rechazadas:
-        lineas.append("\n**Descartadas antes de buscar (ruido o fuga):**")
+        detalles.append("\n**Descartadas antes de buscar (ruido o fuga):**")
         for r in plan.rechazadas:
-            lineas.append(f"- `{r['columna']}`: {r['motivo']}")
+            detalles.append(f"- `{r['columna']}`: {r['motivo']}")
     if plan.avisos_fuga_temporal:
-        lineas.append("\n**Avisos de fuga temporal:**")
+        detalles.append("\n**Avisos de fuga temporal:**")
         for a in plan.avisos_fuga_temporal:
-            lineas.append(f"- ⚠️ {a}")
+            detalles.append(f"- Aviso: {a}")
+    if detalles:
+        resumen_det = f"Ver detalle ({len(plan.propuestas)} variable(s) propuesta(s))"
+        lineas.append(
+            f'<details class="clean-details"><summary>{resumen_det}</summary>\n\n'
+            + "\n".join(detalles)
+            + "\n\n</details>"
+        )
 
     choices = [
         (f"{p.nombre_columna} — {p.descripcion} (rel. {p.score_relevancia:.0%})", p.nombre_columna)
@@ -590,19 +695,28 @@ def ejecutar_enriquecimiento_ui(
     except (ValueError, enriquecimiento.FuenteError) as exc:
         raise gr.Error(str(exc)) from exc
 
-    lineas = [
+    resumen_txt = (
         f"**Resultado:** {len(res.columnas_agregadas)} columna(s) agregada(s), "
         f"{len(res.columnas_rechazadas)} rechazada(s) · peticiones={res.peticiones_red} · caché={res.cache_hits}"
-    ]
+    )
+    detalles_ej: list[str] = []
     for rep in res.columnas_agregadas:
-        lineas.append(f"- ✅ `{rep.nombre_columna}`: cobertura {rep.cobertura:.0%} ({rep.verificados}/{rep.total_filas})")
+        detalles_ej.append(f"- [Agregada] `{rep.nombre_columna}`: cobertura {rep.cobertura:.0%} ({rep.verificados}/{rep.total_filas})")
         for c in rep.citas_muestra[:2]:
-            lineas.append(f"  - _{c['entidad']}_ = `{c['valor']}` (cita: «{c['cita'][:90]}»)")
+            detalles_ej.append(f"  - _{c['entidad']}_ = `{c['valor']}` (cita: «{c['cita'][:90]}»)")
     for rep in res.columnas_rechazadas:
-        lineas.append(f"- ✖️ `{rep.nombre_columna}` rechazada: {rep.motivo_rechazo}")
+        detalles_ej.append(f"- [Rechazada] `{rep.nombre_columna}`: {rep.motivo_rechazo}")
     for aviso in res.avisos:
-        lineas.append(f"- {aviso}")
-    status_md = "\n".join(lineas)
+        detalles_ej.append(f"- {aviso}")
+    if detalles_ej:
+        status_md = (
+            f"{resumen_txt}\n\n"
+            '<details class="clean-details"><summary>Ver detalle y citas</summary>\n\n'
+            + "\n".join(detalles_ej)
+            + "\n\n</details>"
+        )
+    else:
+        status_md = resumen_txt
 
     if not res.columnas_agregadas:
         return (gr.skip(), gr.skip(), gr.skip(), gr.skip(), gr.skip(), status_md, gr.skip(), gr.skip(), gr.skip())
@@ -685,7 +799,8 @@ def sugerir_entrenamiento(bundle, prioridad=None):
     if bundle is None:
         raise gr.Error("Primero prepara los datos en la pestaña 1")
     propuesta = aconsejar_entrenamiento(bundle, prioridad=prioridad)
-    return propuesta, gr.update(value=formatear_consejo(propuesta), visible=True), gr.update(visible=True)
+    consejo = formatear_consejo(propuesta).replace("### 🧠 Asesor", "### Asesor")
+    return propuesta, gr.update(value=consejo, visible=True), gr.update(visible=True)
 
 
 def aplicar_consejo_entrenamiento(propuesta):
@@ -704,7 +819,7 @@ def aplicar_consejo_entrenamiento(propuesta):
         cfg["patience"],
         *improvement_values(cfg),
     )
-    msg = "✅ **Configuración del asistente aplicada** a los controles. Revísala o pulsa **Entrenar**."
+    msg = "**Configuración del asistente aplicada** a los controles. Revísala o pulsa **Entrenar**."
     return (*hp_values, None, gr.update(visible=False), msg)
 
 
@@ -734,7 +849,7 @@ def loss_frame(history) -> pd.DataFrame:
 
 def status_text(history, max_epochs: int, task: str, done: bool = False, result=None) -> str:
     if not history:
-        return "⏳ Preparando el entrenamiento…"
+        return "Preparando el entrenamiento…"
     last = history[-1]
     best = min(history, key=lambda h: h.val_loss)
     metric_name = "accuracy val" if task == "classification" else "RMSE val (estandarizado)"
@@ -745,7 +860,7 @@ def status_text(history, max_epochs: int, task: str, done: bool = False, result=
     ]
     if done and result is not None:
         why = "Early Stopping: la pérdida de validación dejó de mejorar" if result.stopped_early else "se completaron las épocas"
-        lines.append(f"✅ Terminado ({why}). Se restauraron los pesos de la época **{result.best_epoch}**.")
+        lines.append(f"Terminado ({why}). Se restauraron los pesos de la época **{result.best_epoch}**.")
     return "\n\n".join(lines)
 
 
@@ -798,7 +913,7 @@ def run_training(bundle, lr, batch_size, epochs, optimizer, weight_decay, hidden
 
     if isinstance(outcome.get("error"), NotImplementedError):
         msg = (
-            "⚠️ **El motor de entrenamiento todavía no está implementado** "
+            "**El motor de entrenamiento todavía no está implementado** "
             f"(`trainer_engine.py`, Integrante 2): {outcome['error']}"
         )
         yield loss_frame(history), msg, None, None
@@ -904,9 +1019,9 @@ def run_search(
     trials: list = []
     no_change = (gr.skip(),) * (len(HP_FIELDS) + 2)
     intro = (
-        f"⏳ **Auto-Train** ({strategy['explanation']}) · {int(n_trials)} candidatos con poda multi-ronda…"
+        f"**Auto-Train** ({strategy['explanation']}) · {int(n_trials)} candidatos con poda multi-ronda…"
         if strategy is not None
-        else f"⏳ Intento 1/{int(n_trials)} en curso…"
+        else f"Intento 1/{int(n_trials)} en curso…"
     )
     yield busqueda.trials_table(trials), intro, *no_change
     while (item := events.get()) is not None:
@@ -958,7 +1073,7 @@ def run_search(
         else f"val loss `{search.best.best_val_loss:.4f}`"
     )
     status = (
-        f"✅ {len(search.trials)} evaluaciones{' (detenida)' if search.stopped else ''}. Ganador: intento "
+        f"{len(search.trials)} evaluaciones{' (detenida)' if search.stopped else ''}. Ganador: intento "
         f"**{search.best.number}** ({score_txt}).{retrain_note}{halving_note} Sus hiperparámetros ya están cargados en la "
         "pestaña 2, el modelo se evaluó en Test en la pestaña 3 y quedó listo en la pestaña 4."
     )
@@ -1014,6 +1129,7 @@ def evaluate(bundle, result, hp, runs):
         "valor": round(value, 4),
     }
     runs = [*(runs or []), run]
+    _guardar_historial_corridas(runs)
     return (
         res,
         headline,
@@ -1027,11 +1143,39 @@ def evaluate(bundle, result, hp, runs):
     )
 
 
+def _cargar_historial_corridas() -> list[dict[str, Any]]:
+    if os.environ.get("PYTEST_CURRENT_TEST") or not RUNS_HISTORY_FILE.is_file():
+        return []
+    try:
+        data = json.loads(RUNS_HISTORY_FILE.read_text(encoding="utf-8"))
+        return list(data) if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _guardar_historial_corridas(runs: list[dict[str, Any]]) -> None:
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = RUNS_HISTORY_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(runs[-100:], ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(RUNS_HISTORY_FILE)
+    except OSError:
+        pass
+
+
 def load_saved_benchmarks() -> str:
+    partes: list[str] = []
     path = RESULTS_DIR / "benchmarks.md"
     if path.exists():
-        return path.read_text()
-    return "_Aún no hay benchmarks guardados. Genéralos con `python scripts/benchmark.py`._"
+        partes.append(path.read_text(encoding="utf-8"))
+    else:
+        partes.append("_Aún no hay benchmarks guardados. Genéralos con `python scripts/benchmark.py`._")
+    auto_path = RESULTS_DIR / "benchmark_automl.md"
+    if auto_path.exists():
+        partes.append("### Benchmark Auto-Train (`fixed` vs `random` vs `halving`)\n\n" + auto_path.read_text(encoding="utf-8"))
+    return "\n\n---\n\n".join(partes)
 
 
 # ---------------------------------------------------------------------------
@@ -1055,7 +1199,7 @@ def show_sample(bundle, eval_res, idx):
         true = bundle.class_names[int(bundle.y_test[idx])]
         probs = eval_res["proba"][idx]
         pred = bundle.class_names[int(probs.argmax())]
-        mark = "✅" if pred == true else "❌"
+        mark = "[acierto]" if pred == true else "[error]"
         md = f"Ejemplo **{idx + 1}/{n}** del Test Set · real: **{true}** · predicho: **{pred}** {mark}"
         label = gr.update(value={c: float(p) for c, p in zip(bundle.class_names, probs)}, visible=True)
     else:
@@ -1155,7 +1299,7 @@ def chat_aplicar(prop, prioridad_elegida, raw, exclude, history):
         task_u = gr.update(value=dm.infer_task(df[col]))
         exclude_u = gr.update(choices=[c for c in df.columns if c != col], value=[c for c in (exclude or []) if c != col])
         reset = _ocultar_asistente()  # la revisión dependía del objetivo anterior
-        hecho = f"Ahora vas a predecir «{col}». Si quieres, pulsa **🧠 Revisar con el asistente** para revisar los datos con este objetivo."
+        hecho = f"Ahora vas a predecir «{col}». Si quieres, pulsa **Revisar con el asistente** para revisar los datos con este objetivo."
     elif prop["tipo"] == "elegir_tarea":
         task_u = gr.update(value=prop["tarea"])
         hecho = "Listo, cambié el tipo de tarea."
@@ -1176,19 +1320,212 @@ def chat_descartar(history):
     return None, gr.update(visible=False), history
 
 
-INTRO = """
-# AutoML Harness
-Sube CSV/ZIP u otros formatos (xlsx, tsv, json…). El **intake** revisa **todos** los archivos
-(heurística + Qwen local vía Ollama, o mock) y solo aplica ediciones si las confirmas.
-Luego ajusta hiperparámetros o usa **AutoML**: preprocesado sin data leakage, PyTorch con
-Early Stopping, y Test aislado. Contexto editable en `intake/context.json`.
-"""
 HP_FIELDS = ("lr", "batch", "epochs", "optim", "wd", "hidden", "dropout", "patience",
              "batch_norm", "scheduler", "grad_clip", "class_weights", "augment")
 
 
+TAB_LABELS = {
+    "home": "Inicio",
+    "datos": "1 · Datos",
+    "entrenar": "2 · Entrenar",
+    "test": "3 · Test",
+    "usar": "4 · Usar red",
+    "benchmarks": "Benchmarks",
+}
+
+
+def _notify(msg: str) -> None:
+    try:
+        gr.Info(msg)
+    except Exception:
+        pass
+
+
+def _launchpad_updates(runs_count: int | None = None) -> tuple[str, str]:
+    try:
+        n_saved = len(biblioteca.listar_modelos(uso_red_ui._bib_dir()))
+    except Exception:
+        n_saved = 0
+    if runs_count is None:
+        try:
+            n_runs = len(_cargar_historial_corridas())
+        except Exception:
+            n_runs = 0
+    else:
+        n_runs = int(runs_count)
+
+    hero_html = ui_theme.render_launchpad_hero(n_saved=n_saved, n_runs=n_runs)
+    lib_badge = f"{n_saved} modelo(s) en disco" if n_saved else "Biblioteca vacía"
+    hub_lib = ui_theme.render_hub_card(
+        "REUTILIZAR O PREDECIR",
+        "Biblioteca de modelos",
+        "Abre una red entrenada en sesiones anteriores sin reentrenar: predice filas nuevas, procesa CSV por lotes o simula cambios.",
+        [lib_badge, "CSV por lotes", "Simulación ¿y si…?"],
+        "Cada red que entrenas se guarda automáticamente en disco y sobrevive al reinicio del contenedor.",
+    )
+    return hero_html, hub_lib
+
+
+def _go_to_tab(tab_id: str | None, bundle, eval_res, entry_mode: str = "wizard"):
+    target_id = tab_id if tab_id in TAB_LABELS else "home"
+    if target_id == "entrenar" and bundle is None:
+        _notify("Primero completa el paso 1: prepara los datos (80 / 10 / 10).")
+        target_id = "datos"
+    elif target_id == "test" and not (isinstance(eval_res, dict) and eval_res.get("headline")):
+        _notify("Primero entrena un modelo en el paso 2 para evaluar en Test.")
+        target_id = "entrenar" if bundle is not None else "datos"
+
+    if target_id == "home":
+        next_mode = "home"
+    elif target_id in ("datos", "entrenar", "test"):
+        next_mode = "wizard"
+    elif target_id == "benchmarks":
+        next_mode = "benchmarks"
+    else:
+        next_mode = entry_mode if entry_mode in ("wizard", "library") else "library"
+
+    return gr.Tabs(selected=target_id), target_id, next_mode, TAB_LABELS[target_id]
+
+
+def _sync_nav_and_missing(
+    raw,
+    bundle,
+    result,
+    eval_res,
+    hp,
+    active_tab: str = "home",
+    entry_mode: str = "home",
+    runs: list | None = None,
+):
+    test_ready = bool(isinstance(eval_res, dict) and eval_res.get("headline"))
+    effective_tab = active_tab if active_tab in TAB_LABELS else "home"
+    redirect_tabs = gr.skip()
+    if effective_tab == "entrenar" and bundle is None:
+        effective_tab = "datos"
+        redirect_tabs = gr.Tabs(selected="datos")
+    elif effective_tab == "test" and not test_ready:
+        effective_tab = "entrenar" if bundle is not None else "datos"
+        redirect_tabs = gr.Tabs(selected=effective_tab)
+
+    in_wizard = effective_tab in ("datos", "entrenar", "test") or (
+        effective_tab == "usar" and entry_mode == "wizard"
+    )
+    wiz_vis = bool(in_wizard)
+    lib_vis = bool(effective_tab == "benchmarks" or (effective_tab == "usar" and not in_wizard))
+
+    u_datos, u_ent, u_test, u_usar, _u_bench = ui_theme.step_bar_updates(
+        raw, bundle, result, eval_res, hp, active_tab=effective_tab
+    )
+
+    datos_hdr = ui_theme.render_stage_header(
+        "PASO 01 / 04",
+        "Datos y partición anti-leakage",
+        "Elige dataset, sube un archivo o busca tablas públicas; define tu objetivo y prepara Train/Val/Test (80/10/10).",
+        bundle=bundle,
+        eval_res=eval_res,
+    )
+    ent_hdr = ui_theme.render_stage_header(
+        "PASO 02 / 04",
+        "Entrenamiento del modelo",
+        "Automático (Auto-Train) y Manual generan el mismo artefacto final usando solo Train y Validation.",
+        bundle=bundle,
+        eval_res=eval_res,
+    )
+    test_hdr = ui_theme.render_stage_header(
+        "PASO 03 / 04",
+        "Evaluación única en Test aislado",
+        "Test nunca participó en preprocesado, entrenamiento ni Auto-Train. Aquí ves su desempeño real una sola vez.",
+        bundle=bundle,
+        eval_res=eval_res,
+    )
+    if entry_mode == "wizard":
+        usar_hdr = ui_theme.render_stage_header(
+            "PASO 04 / 04",
+            "Usar red, biblioteca y simulación",
+            "Predice casos nuevos con la red recién entrenada, procesa lotes CSV o simula «¿Qué pasaría si…?». ",
+            bundle=bundle,
+            eval_res=eval_res,
+        )
+        usar_back_upd = gr.update(value="← 3 · Test")
+    else:
+        usar_hdr = ui_theme.render_stage_header(
+            "BIBLIOTECA",
+            "Biblioteca de modelos e inferencia",
+            "Carga cualquier modelo guardado en sesiones previas para hacer predicciones o simulaciones sin reentrenar.",
+            show_rail=False,
+        )
+        usar_back_upd = gr.update(value="← Menú")
+
+    if effective_tab == "benchmarks":
+        lib_crumb = ui_theme.render_view_breadcrumb(
+            "HISTORIAL", "Corridas y benchmarks", "Registro persistente y benchmarks reproducibles"
+        )
+    else:
+        lib_crumb = ui_theme.render_view_breadcrumb(
+            "BIBLIOTECA", "Modelos guardados e inferencia", "Carga redes persistentes sin volver a entrenar"
+        )
+
+    if bundle is not None:
+        s = bundle.split.sizes()
+        prep_ok_html = ui_theme.render_alert(
+            [f"Datos listos: Train {s['train']} · Val {s['val']} · Test {s['test']} (sin data leakage)."],
+            nivel="ok",
+        )
+    else:
+        prep_ok_html = ""
+
+    if test_ready:
+        m_name, m_val = eval_res["headline"]
+        origen = str((hp or {}).get("origen") or "manual")
+        train_foot_html = ui_theme.render_alert(
+            [f"Listo ({origen}) · {m_name} en Test = {float(m_val):.4f}. Ya puedes avanzar a 3 · Test."],
+            nivel="ok",
+        )
+        test_foot_html = ui_theme.render_alert(
+            [f"Evaluación completada en Test aislado ({m_name} = {float(m_val):.4f})."],
+            nivel="ok",
+        )
+    else:
+        train_foot_html = ""
+        test_foot_html = ""
+
+    lp_hero, hub_lib = _launchpad_updates(len(runs) if runs else None)
+
+    return (
+        gr.update(visible=wiz_vis),
+        gr.update(visible=lib_vis),
+        u_datos,
+        u_ent,
+        u_test,
+        u_usar,
+        lib_crumb,
+        datos_hdr,
+        ent_hdr,
+        test_hdr,
+        usar_hdr,
+        prep_ok_html,
+        gr.update(interactive=bundle is not None),
+        train_foot_html,
+        gr.update(interactive=test_ready),
+        test_foot_html,
+        usar_back_upd,
+        lp_hero,
+        hub_lib,
+        gr.update(interactive=bundle is not None),
+        gr.update(interactive=test_ready),
+        redirect_tabs,
+        effective_tab,
+        TAB_LABELS[effective_tab],
+    )
+
+
 def build_demo() -> gr.Blocks:
-    with gr.Blocks(title="AutoML Harness", theme=gr.themes.Soft()) as demo:
+    with gr.Blocks(
+        title="AutoML Harness",
+        theme=ui_theme.build_theme(),
+        css=ui_theme.APP_CSS,
+        head=ui_theme.DARK_HEAD,
+    ) as demo:
         raw_state = gr.State(None)
         bundle_state = gr.State(None)
         result_state = gr.State(None)
@@ -1199,204 +1536,585 @@ def build_demo() -> gr.Blocks:
         revision_state = gr.State(None)
         receta_state = gr.State(None)
         enriq_state = gr.State(None)
+        web_state = gr.State(None)
         chat_prop_state = gr.State(None)
         prioridad_state = gr.State(None)
         train_adv_state = gr.State(None)
-        tab_state = gr.State("1 · Datos")
+        active_tab_state = gr.State("home")
+        entry_mode_state = gr.State("home")
+        tab_state = gr.State("Inicio")
 
-        gr.Markdown(INTRO)
+        with gr.Row(visible=False, elem_classes=["chrome-bar", "step-nav"]) as wizard_chrome:
+            btn_home_wiz = gr.Button("← Menú", elem_classes=["step-btn", "step-back"], scale=0)
+            step_datos = gr.Button("01 Datos · Cargar", elem_classes=["step-btn", "step-missing", "step-active"])
+            step_entrenar = gr.Button(
+                "02 Entrenar · Completa paso 1", elem_classes=["step-btn", "step-locked"], interactive=False
+            )
+            step_test = gr.Button(
+                "03 Test · Entrena primero", elem_classes=["step-btn", "step-locked"], interactive=False
+            )
+            step_usar = gr.Button("04 Usar red · Biblioteca", elem_classes=["step-btn", "step-ready"])
 
-        with gr.Sidebar(position="right", open=True, width=380, label="Asistente"):
-            gr.Markdown("### 🧠 Asistente")
+        with gr.Row(visible=False, elem_classes=["chrome-bar"]) as library_chrome:
+            btn_home_lib = gr.Button("← Menú", elem_classes=["step-btn", "step-back"], scale=0)
+            with gr.Column(scale=4):
+                lib_crumb_html = gr.HTML(
+                    ui_theme.render_view_breadcrumb(
+                        "BIBLIOTECA", "Modelos guardados e inferencia", "Carga redes persistentes sin volver a entrenar"
+                    ),
+                    elem_classes=["compact-html"],
+                    padding=False,
+                )
+            btn_lib_to_new = gr.Button("+ Entrenar nuevo", variant="primary", scale=0)
+
+        with gr.Sidebar(position="right", open=False, width=310, label="Asistente"):
+            gr.HTML(
+                ui_theme.render_section_tip(
+                    "Asistente",
+                    "Conversa sobre tu objetivo de negocio y resultados de la sesión. "
+                    "Las propuestas aparecen con botón Aplicar / Descartar y nunca tocan Test.",
+                ),
+                elem_classes=["tip-host"],
+                padding=False,
+            )
             chatbot = gr.Chatbot(value=[{"role": "assistant", "content": BIENVENIDA}], type="messages",
-                                 height=430, show_label=False)
+                                 height=410, show_label=False)
             chat_in = gr.Textbox(placeholder="Pregunta o cuéntame qué quieres lograr… (Enter envía)", show_label=False,
-                                 lines=1, max_lines=4)
+                                 lines=2, max_lines=5)
             chat_send = gr.Button("Enviar", variant="primary")
-            with gr.Row():
+            with gr.Row(elem_classes=["btn-row"]):
                 sug_btns = [gr.Button(s, size="sm") for s in SUGERENCIAS]
             with gr.Group(visible=False) as prop_box:
                 prop_md = gr.Markdown()
                 prop_prio = gr.Radio([(v, k) for k, v in PRIORIDADES.items()], label="¿Qué error es más grave para ti?",
                                      visible=False)
-                with gr.Row():
+                with gr.Row(elem_classes=["btn-row"]):
                     prop_ok = gr.Button("Aplicar", variant="primary")
                     prop_no = gr.Button("Descartar")
 
-        with gr.Tab("1 · Datos") as tab_datos:
-            tab_datos.select(lambda: "1 · Datos", None, tab_state)
-            with gr.Row():
-                with gr.Column(scale=1):
-                    source = gr.Radio([SOURCE_BUILTIN, SOURCE_UPLOAD], value=SOURCE_BUILTIN, label="Origen")
-                    builtin = gr.Dropdown(list(dm.BUILTIN_DATASETS), value="Iris", label="Dataset incluido")
-                    upload = gr.File(label="CSV, ZIP u otros (xlsx/tsv/json…)", file_types=_upload_file_types(), visible=False)
-                    load_btn = gr.Button("Cargar", variant="secondary")
-                    with gr.Group(visible=False) as intake_panel:
-                        intake_md = gr.Markdown(visible=False)
-                        intake_sheet = gr.Dropdown(label="Hoja (sheet)", choices=[], visible=False)
-                        intake_edits = gr.CheckboxGroup(label="Ediciones a aplicar", choices=[], visible=False)
-                        intake_extra = gr.Radio(label="Pregunta adicional", choices=[], value=None, visible=False)
-                        intake_continue = gr.Button("Continuar intake", variant="primary")
-                    target = gr.Dropdown(label="Variable a predecir", choices=[], visible=False)
-                    task = gr.Radio(TASK_CHOICES, value="classification", label="Tarea")
-                    exclude = gr.Dropdown(label="Columnas a excluir (IDs, fugas…)", multiselect=True, visible=False)
-                    asist_btn = gr.Button("🧠 Revisar con el asistente", variant="secondary")
-                    with gr.Accordion("🌐 Enriquecer dataset (opcional, usa Internet)", open=False):
-                        enriq_pregunta = gr.Textbox(
-                            label="Pregunta específica (opcional)",
-                            placeholder="Ej. ¿cuál es la población de cada país? Vacío = evaluar si faltan variables.",
-                            lines=2,
+        init_hero_html, init_lib_html = _launchpad_updates()
+
+        with gr.Tabs(selected="home", elem_id="main-tabs") as main_tabs:
+            with gr.Tab("Inicio", id="home") as tab_home:
+                with gr.Column(elem_classes=["launchpad-shell"]):
+                    launchpad_hero_html = gr.HTML(init_hero_html, elem_classes=["compact-html"], padding=False)
+                    with gr.Row(elem_classes=["hub-grid"]):
+                        with gr.Column(scale=1, elem_classes=["hub-card", "hub-card--train"]):
+                            gr.HTML(
+                                ui_theme.render_hub_card(
+                                    "FLUJO GUIADO · 4 VENTANAS",
+                                    "Entrenar nuevo modelo",
+                                    "Recorre paso a paso Datos (80/10/10), Entrenamiento Automático o Manual, Evaluación en Test aislado y Predicción.",
+                                    ["01 Datos", "02 Entrenar", "03 Test", "04 Usar red"],
+                                    "Cada etapa vive en su propia ventana y se desbloquea al completar la anterior para garantizar 0 data leakage.",
+                                ),
+                                elem_classes=["tip-host"],
+                                padding=False,
+                            )
+                            home_train_btn = gr.Button("Entrenar nuevo modelo →", variant="primary")
+                        with gr.Column(scale=1, elem_classes=["hub-card", "hub-card--lib"]):
+                            hub_lib_html = gr.HTML(init_lib_html, elem_classes=["tip-host"], padding=False)
+                            home_lib_btn = gr.Button("Abrir biblioteca de modelos →", variant="secondary")
+                    with gr.Row(elem_classes=["hub-footer"]):
+                        home_bench_btn = gr.Button("Historial y benchmarks", variant="secondary", size="sm", scale=0)
+                        gr.HTML(
+                            ui_theme.render_option_tip(
+                                "Asistente contextual disponible",
+                                "Abre la barra lateral derecha (← en la esquina superior derecha) cuando quieras analizar tus datos, "
+                                "definir prioridades de negocio o preguntar sobre tus resultados.",
+                            ),
+                            elem_classes=["tip-host"],
+                            padding=False,
                         )
-                        enriq_fuente = gr.Radio(
-                            [("Wikipedia pública", "wikipedia"), ("URL pública específica", "url_publica")],
-                            value="wikipedia",
-                            label="Fuente externa",
+
+            with gr.Tab("1 · Datos", id="datos") as tab_datos:
+                with gr.Column(elem_classes=["stage-window"]):
+                    datos_header_html = gr.HTML(
+                        ui_theme.render_stage_header(
+                            "PASO 01 / 04",
+                            "Datos y partición anti-leakage",
+                            "Elige dataset, sube un archivo o busca tablas públicas; define tu objetivo y prepara Train/Val/Test (80/10/10).",
+                        ),
+                        elem_classes=["tip-host"],
+                        padding=False,
+                    )
+                    with gr.Row():
+                        with gr.Column(scale=1):
+                            gr.HTML(
+                                ui_theme.render_option_tip(
+                                    "Fuente de datos",
+                                    "Dataset incluido trae ejemplos listos; Subir archivo acepta CSV/ZIP/Excel/JSON; "
+                                    "Buscar en la web consulta Hugging Face, OpenML, universidades (UCI / Oxford OWID), Wikipedia y URLs públicas.",
+                                ),
+                                elem_classes=["tip-host"],
+                                padding=False,
+                            )
+                            source = gr.Radio(
+                                [SOURCE_BUILTIN, SOURCE_UPLOAD, SOURCE_WEB],
+                                value=SOURCE_BUILTIN,
+                                label="Origen",
+                                show_label=False,
+                                elem_classes=["compact-radio"],
+                            )
+                            with gr.Row(elem_classes=["align-end"]):
+                                builtin = gr.Dropdown(list(dm.BUILTIN_DATASETS), value="Iris", label="Dataset incluido", scale=3)
+                                load_btn = gr.Button("Cargar", variant="secondary", scale=1)
+                            upload = gr.File(label="CSV, ZIP u otros (xlsx/tsv/json…)", file_types=_upload_file_types(), visible=False)
+                            with gr.Group(visible=False) as web_panel:
+                                web_modo = gr.Radio(
+                                    [
+                                        ("Todas (HF · OpenML · Univ.)", "auto"),
+                                        ("Hugging Face", "huggingface"),
+                                        ("OpenML", "openml"),
+                                        ("Universidades (UCI · Oxford)", "universidades"),
+                                        ("Wikipedia (ES/EN)", "wikipedia"),
+                                        ("URL pública (CSV/HTML)", "url"),
+                                    ],
+                                    value="auto",
+                                    label="Dónde buscar",
+                                    elem_classes=["compact-radio"],
+                                )
+                                web_query = gr.Textbox(
+                                    label="Tema o URL pública",
+                                    placeholder="Ej. enfermedades por país, diabetes, heart disease  o  https://...",
+                                    lines=1,
+                                )
+                                web_search_btn = gr.Button("Buscar datasets públicos", variant="secondary")
+                                web_status = gr.Markdown()
+                                web_tables_dd = gr.Dropdown(label="Datasets encontrados", choices=[], visible=False)
+                                web_import_btn = gr.Button("Importar dataset seleccionado", variant="primary", visible=False)
+                            with gr.Group(visible=False) as intake_panel:
+                                intake_md = gr.Markdown(visible=False)
+                                intake_sheet = gr.Dropdown(label="Hoja (sheet)", choices=[], visible=False)
+                                intake_edits = gr.CheckboxGroup(label="Ediciones a aplicar", choices=[], visible=False)
+                                intake_extra = gr.Radio(label="Pregunta adicional", choices=[], value=None, visible=False)
+                                intake_continue = gr.Button("Continuar intake", variant="primary")
+                            gr.HTML(
+                                ui_theme.render_option_tip(
+                                    "Objetivo y tarea",
+                                    "Define la columna que la red intentará predecir y si es clasificación (categorías) "
+                                    "o regresión (valor numérico continuo).",
+                                ),
+                                elem_classes=["tip-host"],
+                                padding=False,
+                            )
+                            with gr.Row():
+                                target = gr.Dropdown(label="Variable a predecir", choices=[], visible=False, scale=1)
+                                task = gr.Radio(
+                                    TASK_CHOICES,
+                                    value="classification",
+                                    label="Tarea",
+                                    scale=1,
+                                    elem_classes=["compact-radio"],
+                                )
+                            prep_warn_html = gr.HTML("", elem_classes=["compact-html"], padding=False)
+                            prep_btn = gr.Button("Preparar datos (80 / 10 / 10)", variant="primary")
+                            with gr.Accordion("Columnas a excluir y revisión con asistente", open=False, elem_classes=["compact-accordion"]):
+                                gr.HTML(
+                                    ui_theme.render_option_tip(
+                                        "Limpieza asistida",
+                                        "Quita IDs, columnas vacías o fugas del futuro; el asistente analiza el dataset y propone "
+                                        "reglas de limpieza antes de partir.",
+                                    ),
+                                    elem_classes=["tip-host"],
+                                    padding=False,
+                                )
+                                exclude = gr.Dropdown(label="Columnas a excluir (IDs, fugas…)", multiselect=True, visible=False)
+                                asist_btn = gr.Button("Revisar con el asistente", variant="secondary")
+                            with gr.Accordion("Enriquecer con datos web", open=False, elem_classes=["compact-accordion"]):
+                                gr.HTML(
+                                    ui_theme.render_option_tip(
+                                        "Scraper y relevancia externa",
+                                        "Diagnostica si faltan variables predictivas y extrae datos públicos verificados por citas "
+                                        "(Wikipedia o URL pública) evitando homónimos y fuga temporal.",
+                                    ),
+                                    elem_classes=["tip-host"],
+                                    padding=False,
+                                )
+                                enriq_pregunta = gr.Textbox(
+                                    label="Pregunta específica (opcional)",
+                                    placeholder="Ej. ¿cuál es la población de cada país? Vacío = evaluar si faltan variables.",
+                                    lines=2,
+                                )
+                                enriq_fuente = gr.Radio(
+                                    [("Wikipedia pública", "wikipedia"), ("URL pública específica", "url_publica")],
+                                    value="wikipedia",
+                                    label="Fuente externa",
+                                )
+                                enriq_url = gr.Textbox(
+                                    label="URL pública (http/https)",
+                                    placeholder="https://...",
+                                    visible=False,
+                                )
+                                enriq_max = gr.Slider(5, 50, value=15, step=5, label="Máx. entidades únicas a consultar")
+                                enriq_diag_btn = gr.Button("Diagnosticar relevancia", variant="secondary")
+                                enriq_md = gr.Markdown()
+                                enriq_props = gr.CheckboxGroup(label="Variables verificadas a buscar", choices=[], visible=False)
+                                enriq_run_btn = gr.Button("Buscar y agregar al dataset", variant="primary", visible=False)
+                                enriq_status = gr.Markdown()
+                            with gr.Accordion("Opciones de preprocesamiento", open=False, elem_classes=["compact-accordion"]):
+                                gr.HTML(
+                                    ui_theme.render_option_tip(
+                                        "Escalado y codificación en Train",
+                                        "Standard centra media 0 y desv 1; MinMax escala a [0,1]; none conserva valores crudos. "
+                                        "Los duplicados se quitan antes de partir para no contaminar Test.",
+                                    ),
+                                    elem_classes=["tip-host"],
+                                    padding=False,
+                                )
+                                seed = gr.Number(value=42, precision=0, label="Semilla de la partición")
+                                scaling = gr.Radio(["standard", "minmax", "none"], value="standard", label="Escalado numérico")
+                                max_onehot = gr.Slider(2, 50, value=10, step=1, label="Máx. categorías para one-hot (si no, ordinal)")
+                                drop_dups = gr.Checkbox(value=True, label="Eliminar filas duplicadas antes de partir")
+                                image_size = gr.Slider(8, 64, value=28, step=4, label="Tamaño de imagen (px)")
+                        with gr.Column(scale=2):
+                            with gr.Group(visible=False) as asist_panel:
+                                asist_md = gr.Markdown()
+                                asist_props = gr.CheckboxGroup(label="Ajustes que propone el asistente (desmarca los que no quieras)",
+                                                               choices=[], visible=False)
+                                asist_preguntas = [gr.Radio(choices=["Sí", "No"], visible=False) for _ in range(MAX_PREGUNTAS)]
+                                asist_apply = gr.Button("Aceptar cambios", variant="primary")
+                                asist_result = gr.Markdown()
+                            data_info = gr.Markdown()
+                            prep_md = gr.Markdown()
+                            with gr.Accordion("Vista previa de datos crudos", open=True, elem_classes=["compact-accordion"]):
+                                preview = gr.Dataframe(label="Vista previa", visible=False, wrap=True, elem_classes=["scroll-table"])
+                            gallery = gr.Gallery(label="Muestras", columns=6, height=240, visible=False)
+                            with gr.Accordion("Distribución por partición (Train / Val / Test)", open=False, elem_classes=["compact-accordion"]):
+                                dist = gr.Dataframe(label="Distribución por partición")
+                            with gr.Accordion("Reporte completo de limpieza y preprocesamiento", open=False, elem_classes=["compact-accordion"]):
+                                report = gr.JSON()
+                    with gr.Row(elem_classes=["stage-footer"]):
+                        datos_back_btn = gr.Button("← Menú", variant="secondary", scale=0)
+                        with gr.Column(scale=3):
+                            prep_feedback_html = gr.HTML("", elem_classes=["compact-html"], padding=False)
+                        datos_next_btn = gr.Button("Siguiente: 2 · Entrenar →", variant="primary", interactive=False, scale=1)
+
+            with gr.Tab("2 · Entrenar", id="entrenar", interactive=False) as tab_entrenamiento:
+                with gr.Column(elem_classes=["stage-window"]):
+                    entrenar_header_html = gr.HTML(
+                        ui_theme.render_stage_header(
+                            "PASO 02 / 04",
+                            "Entrenamiento del modelo",
+                            "Automático (Auto-Train) y Manual generan el mismo artefacto final usando solo Train y Validation.",
+                        ),
+                        elem_classes=["tip-host"],
+                        padding=False,
+                    )
+                    gr.HTML(
+                        ui_theme.render_option_tip(
+                            "Modo de entrenamiento (mutuamente excluyente)",
+                            "Automático (Auto-Train) explora hiperparámetros por rondas y reentrena al ganador. "
+                            "Manual fija tú mismo arquitectura, learning rate y regularización.",
+                        ),
+                        elem_classes=["tip-host"],
+                        padding=False,
+                    )
+                    train_mode = gr.Radio(
+                        [("Automático · Auto-Train (recomendado)", "auto"), ("Manual · Ajustar hiperparámetros", "manual")],
+                        value="auto",
+                        show_label=False,
+                    )
+
+                    with gr.Column(visible=True) as auto_mode_group:
+                        auto_prio_md = gr.Markdown(_prioridad_md(None))
+                        with gr.Row():
+                            with gr.Column(scale=1):
+                                with gr.Row(elem_classes=["btn-row"]):
+                                    search_btn = gr.Button("Ejecutar Auto-Train", variant="primary")
+                                    search_stop = gr.Button("Detener", variant="stop")
+                                auto_warn_html = gr.HTML("", elem_classes=["compact-html"], padding=False)
+                                gr.HTML(
+                                    ui_theme.render_option_tip(
+                                        "Presupuesto de búsqueda",
+                                        "Intentos controla cuántas arquitecturas/configuraciones compiten en Validation; "
+                                        "reentrenamiento final da épocas extra al ganador antes de evaluar Test.",
+                                    ),
+                                    elem_classes=["tip-host"],
+                                    padding=False,
+                                )
+                                n_trials = gr.Slider(2, 50, value=10, step=1, label="Intentos")
+                                search_epochs = gr.Slider(5, 200, value=25, step=1, label="Épocas máximas por intento")
+                                retrain_epochs = gr.Slider(
+                                    0, 200, value=60, step=5,
+                                    label="Épocas de reentrenamiento final del ganador (0 = sin reentrenar)",
+                                )
+                                with gr.Accordion("Opciones avanzadas de Auto-Train", open=False, elem_classes=["compact-accordion"]):
+                                    auto_mode = gr.Checkbox(
+                                        value=True,
+                                        label="Auto-Train inteligente (usa prioridad del chat, detecta desbalance, prueba pesos y reentrena ganador)",
+                                    )
+                                    search_patience = gr.Slider(2, 30, value=8, step=1, label="Paciencia de Early Stopping")
+                                    search_seed = gr.Number(value=0, precision=0, label="Semilla del sorteo")
+                                    search_cw = gr.Checkbox(value=False, label="Pesos por clase en todos los intentos")
+                                    search_aug = gr.Checkbox(value=False, label="Data augmentation en todos los intentos (imágenes)")
+                            with gr.Column(scale=2):
+                                search_status = gr.Markdown("Pulsa **Ejecutar Auto-Train** para buscar y entrenar el mejor modelo.")
+                                with gr.Accordion("Tabla de intentos (mejor primero)", open=True, elem_classes=["compact-accordion"]):
+                                    search_table = gr.Dataframe(
+                                        pd.DataFrame(columns=busqueda.TRIAL_COLUMNS),
+                                        label="Intentos (mejor primero)",
+                                        wrap=True,
+                                        elem_classes=["scroll-table"],
+                                    )
+                                with gr.Accordion("Impacto de hiperparámetros en Validation", open=False, elem_classes=["compact-accordion"]):
+                                    search_sens_table = gr.Dataframe(
+                                        pd.DataFrame(columns=busqueda.SENSITIVITY_COLUMNS),
+                                        label="Impacto de hiperparámetros en Validation (>= 3 intentos)",
+                                        wrap=True,
+                                        interactive=False,
+                                    )
+
+                    with gr.Column(visible=False) as manual_mode_group:
+                        with gr.Group(visible=False) as train_adv_box:
+                            train_adv_md = gr.Markdown()
+                            with gr.Row(elem_classes=["btn-row"]):
+                                train_adv_ok = gr.Button("Aplicar configuración", variant="primary")
+                                train_adv_no = gr.Button("Descartar")
+                        with gr.Row():
+                            with gr.Column(scale=1):
+                                with gr.Row(elem_classes=["btn-row"]):
+                                    train_btn = gr.Button("Entrenar", variant="primary")
+                                    stop_btn = gr.Button("Detener", variant="stop")
+                                adv_btn = gr.Button("Sugerir configuración con el asistente", variant="secondary")
+                                train_warn_html = gr.HTML("", elem_classes=["compact-html"], padding=False)
+                                gr.HTML(
+                                    ui_theme.render_option_tip(
+                                        "Hiperparámetros principales",
+                                        "Learning rate ajusta el tamaño de paso; Batch size controla estabilidad/velocidad; "
+                                        "Capas ocultas define neuronas por capa (ej. 64, 32).",
+                                    ),
+                                    elem_classes=["tip-host"],
+                                    padding=False,
+                                )
+                                lr = gr.Number(value=DEFAULT_HPARAMS["learning_rate"], label="Learning rate")
+                                batch = gr.Dropdown([8, 16, 32, 64, 128, 256], value=DEFAULT_HPARAMS["batch_size"], label="Batch size")
+                                epochs = gr.Slider(1, 300, value=DEFAULT_HPARAMS["epochs"], step=1, label="Épocas máximas")
+                                hidden = gr.Textbox(value="64, 32", label="Capas ocultas (neuronas por capa)")
+                                with gr.Accordion("Optimizador y regularización", open=False, elem_classes=["compact-accordion"]):
+                                    gr.HTML(
+                                        ui_theme.render_option_tip(
+                                            "Regularización",
+                                            "Dropout apaga neuronas al azar para evitar memorización; Weight decay penaliza "
+                                            "pesos grandes; Paciencia detiene si Validation deja de mejorar.",
+                                        ),
+                                        elem_classes=["tip-host"],
+                                        padding=False,
+                                    )
+                                    optim = gr.Radio(["adam", "sgd"], value=DEFAULT_HPARAMS["optimizer"], label="Optimizador")
+                                    dropout = gr.Slider(0.0, 0.7, value=DEFAULT_HPARAMS["dropout"], step=0.05, label="Dropout")
+                                    wd = gr.Number(value=DEFAULT_HPARAMS["weight_decay"], label="Weight decay (L2)")
+                                    patience = gr.Slider(1, 50, value=DEFAULT_HPARAMS["patience"], step=1, label="Paciencia de Early Stopping")
+                                    train_seed = gr.Number(value=42, precision=0, label="Semilla de entrenamiento")
+                                with gr.Accordion("Mejoras de entrenamiento", open=False, elem_classes=["compact-accordion"]):
+                                    gr.HTML(
+                                        ui_theme.render_option_tip(
+                                            "Estabilidad y desbalance",
+                                            "BatchNorm normaliza activaciones entre capas; ReduceLROnPlateau reduce el paso si "
+                                            "Validation se estanca; Pesos por clase compensa clases minoritarias.",
+                                        ),
+                                        elem_classes=["tip-host"],
+                                        padding=False,
+                                    )
+                                    bn_box = gr.Checkbox(value=False, label="BatchNorm (estabiliza y acelera)")
+                                    sched_box = gr.Checkbox(value=False, label="Bajar learning rate si Val se estanca (ReduceLROnPlateau)")
+                                    clip_num = gr.Number(value=0.0, label="Recorte de gradiente (norma máx.; 0 = apagado)")
+                                    cw_box = gr.Checkbox(value=False, label="Pesos por clase (clases desbalanceadas)")
+                                    aug_box = gr.Checkbox(value=False, label="Data augmentation (solo imágenes, solo Train)")
+                            with gr.Column(scale=2):
+                                loss_plot = gr.LinePlot(
+                                    None, x="epoca", y="perdida", color="curva",
+                                    title="Pérdida: Train vs Validación", x_title="Época", y_title="Pérdida", height=320,
+                                )
+                                train_status = gr.Markdown("Ajusta los parámetros y pulsa **Entrenar**.")
+                    with gr.Row(elem_classes=["stage-footer"]):
+                        ent_back_btn = gr.Button("← 1 · Datos", variant="secondary", scale=0)
+                        with gr.Column(scale=3):
+                            train_footer_html = gr.HTML("", elem_classes=["compact-html"], padding=False)
+                        ent_next_btn = gr.Button("Siguiente: 3 · Test →", variant="primary", interactive=False, scale=1)
+
+            with gr.Tab("3 · Test", id="test", interactive=False) as tab_evaluacion:
+                with gr.Column(elem_classes=["stage-window"]):
+                    test_header_html = gr.HTML(
+                        ui_theme.render_stage_header(
+                            "PASO 03 / 04",
+                            "Evaluación única en Test aislado",
+                            "Test nunca participó en preprocesado, entrenamiento ni Auto-Train. Aquí ves su desempeño real una sola vez.",
+                        ),
+                        elem_classes=["tip-host"],
+                        padding=False,
+                    )
+                    test_md = gr.Markdown("Las métricas aparecen al terminar el entrenamiento.")
+                    gr.HTML(
+                        ui_theme.render_option_tip(
+                            "Lectura de métricas",
+                            "En clasificación revisa Accuracy y F1 macro; en regresión revisa RMSE y R². "
+                            "El archivo .pt contiene los pesos del mejor epoch en Validation.",
+                        ),
+                        elem_classes=["tip-host"],
+                        padding=False,
+                    )
+                    with gr.Row():
+                        test_table = gr.Dataframe(label="Métricas", scale=1)
+                        ckpt_file = gr.File(label="Mejor checkpoint (.pt)", scale=1)
+                    with gr.Accordion("Detalle visual (matriz de confusión, clases y dispersión)", open=True, elem_classes=["compact-accordion"]):
+                        confusion = gr.Dataframe(label="Matriz de confusión (filas = real, columnas = predicho)", visible=False)
+                        per_class = gr.Dataframe(label="Métricas por clase", visible=False)
+                        scatter = gr.ScatterPlot(
+                            None, x="real", y="predicho",
+                            title="Predicho vs real (Test)", height=320, visible=False,
                         )
-                        enriq_url = gr.Textbox(
-                            label="URL pública (http/https)",
-                            placeholder="https://...",
-                            visible=False,
-                        )
-                        enriq_max = gr.Slider(5, 50, value=15, step=5, label="Máx. entidades únicas a consultar")
-                        enriq_diag_btn = gr.Button("🔍 Diagnosticar relevancia", variant="secondary")
-                        enriq_md = gr.Markdown()
-                        enriq_props = gr.CheckboxGroup(label="Variables verificadas a buscar", choices=[], visible=False)
-                        enriq_run_btn = gr.Button("Buscar y agregar al dataset", variant="primary", visible=False)
-                        enriq_status = gr.Markdown()
-                    with gr.Accordion("Opciones de preprocesamiento", open=False):
-                        seed = gr.Number(value=42, precision=0, label="Semilla de la partición")
-                        scaling = gr.Radio(["standard", "minmax", "none"], value="standard", label="Escalado numérico")
-                        max_onehot = gr.Slider(2, 50, value=10, step=1, label="Máx. categorías para one-hot (si no, ordinal)")
-                        drop_dups = gr.Checkbox(value=True, label="Eliminar filas duplicadas antes de partir")
-                        image_size = gr.Slider(8, 64, value=28, step=4, label="Tamaño de imagen (px)")
-                    prep_btn = gr.Button("Preparar datos (80 / 10 / 10)", variant="primary")
-                with gr.Column(scale=2):
-                    with gr.Group(visible=False) as asist_panel:
-                        asist_md = gr.Markdown()
-                        asist_props = gr.CheckboxGroup(label="Ajustes que propone el asistente (desmarca los que no quieras)",
-                                                       choices=[], visible=False)
-                        asist_preguntas = [gr.Radio(choices=["Sí", "No"], visible=False) for _ in range(MAX_PREGUNTAS)]
-                        asist_apply = gr.Button("Aceptar cambios", variant="primary")
-                        asist_result = gr.Markdown()
-                    data_info = gr.Markdown()
-                    preview = gr.Dataframe(label="Vista previa (datos crudos)", visible=False, wrap=True)
-                    gallery = gr.Gallery(label="Muestras", columns=6, height=260, visible=False)
-                    prep_md = gr.Markdown()
-                    dist = gr.Dataframe(label="Distribución por partición")
-                    with gr.Accordion("Reporte completo de limpieza y preprocesamiento", open=False):
-                        report = gr.JSON()
+                    with gr.Accordion("Exportar resultados (JSON + CSV)", open=False, elem_classes=["compact-accordion"]):
+                        export_btn = gr.Button("Exportar resultados (JSON + CSV)")
+                        export_files = gr.File(label="Resultados", file_count="multiple")
+                    with gr.Row(elem_classes=["stage-footer"]):
+                        test_back_btn = gr.Button("← 2 · Entrenar", variant="secondary", scale=0)
+                        with gr.Column(scale=3):
+                            test_footer_html = gr.HTML("", elem_classes=["compact-html"], padding=False)
+                        test_next_btn = gr.Button("Siguiente: 4 · Usar red →", variant="primary", scale=1)
 
-        with gr.Tab("2 · Entrenamiento") as tab_entrenamiento:
-            tab_entrenamiento.select(lambda: "2 · Entrenamiento", None, tab_state)
-            with gr.Group(visible=False) as train_adv_box:
-                train_adv_md = gr.Markdown()
-                with gr.Row():
-                    train_adv_ok = gr.Button("Aplicar configuración", variant="primary")
-                    train_adv_no = gr.Button("Descartar")
-            with gr.Row():
-                with gr.Column(scale=1):
-                    adv_btn = gr.Button("🧠 Sugerir configuración con el asistente", variant="secondary")
-                    lr = gr.Number(value=DEFAULT_HPARAMS["learning_rate"], label="Learning rate")
-                    batch = gr.Dropdown([8, 16, 32, 64, 128, 256], value=DEFAULT_HPARAMS["batch_size"], label="Batch size")
-                    epochs = gr.Slider(1, 300, value=DEFAULT_HPARAMS["epochs"], step=1, label="Épocas máximas")
-                    optim = gr.Radio(["adam", "sgd"], value=DEFAULT_HPARAMS["optimizer"], label="Optimizador")
-                    hidden = gr.Textbox(value="64, 32", label="Capas ocultas (neuronas por capa)")
-                    dropout = gr.Slider(0.0, 0.7, value=DEFAULT_HPARAMS["dropout"], step=0.05, label="Dropout")
-                    wd = gr.Number(value=DEFAULT_HPARAMS["weight_decay"], label="Weight decay (L2)")
-                    patience = gr.Slider(1, 50, value=DEFAULT_HPARAMS["patience"], step=1, label="Paciencia de Early Stopping")
-                    train_seed = gr.Number(value=42, precision=0, label="Semilla de entrenamiento")
-                    with gr.Accordion("Mejoras de entrenamiento", open=False):
-                        bn_box = gr.Checkbox(value=False, label="BatchNorm (estabiliza y acelera)")
-                        sched_box = gr.Checkbox(value=False, label="Bajar learning rate si Val se estanca (ReduceLROnPlateau)")
-                        clip_num = gr.Number(value=0.0, label="Recorte de gradiente (norma máx.; 0 = apagado)")
-                        cw_box = gr.Checkbox(value=False, label="Pesos por clase (clases desbalanceadas)")
-                        aug_box = gr.Checkbox(value=False, label="Data augmentation (solo imágenes, solo Train)")
-                    with gr.Row():
-                        train_btn = gr.Button("Entrenar", variant="primary")
-                        stop_btn = gr.Button("Detener", variant="stop")
-                with gr.Column(scale=2):
-                    loss_plot = gr.LinePlot(
-                        None, x="epoca", y="perdida", color="curva",
-                        title="Pérdida: Train vs Validación", x_title="Época", y_title="Pérdida", height=360,
+            with gr.Tab("4 · Usar red", id="usar") as tab_inferencia:
+                with gr.Column(elem_classes=["stage-window"]):
+                    usar_header_html = gr.HTML(
+                        ui_theme.render_stage_header(
+                            "BIBLIOTECA",
+                            "Biblioteca de modelos e inferencia",
+                            "Carga cualquier modelo guardado en sesiones previas o usa la red recién entrenada para predecir y simular.",
+                            show_rail=False,
+                        ),
+                        elem_classes=["tip-host"],
+                        padding=False,
                     )
-                    train_status = gr.Markdown("Prepara los datos y pulsa **Entrenar**.")
-
-        with gr.Tab("AutoML · búsqueda") as tab_automl:
-            tab_automl.select(lambda: "AutoML · búsqueda", None, tab_state)
-            gr.Markdown(
-                "Prueba combinaciones aleatorias de learning rate, batch, capas, dropout, L2, BatchNorm y "
-                "scheduler. **Auto-Train inteligente** adapta métrica y pesos según tu prioridad y el desbalance "
-                "en Train, y reentrena al ganador. **Test nunca participa en la elección** y se evalúa una sola vez."
-            )
-            auto_prio_md = gr.Markdown(_prioridad_md(None))
-            with gr.Row():
-                with gr.Column(scale=1):
-                    auto_mode = gr.Checkbox(
-                        value=True,
-                        label="Auto-Train inteligente (usa prioridad del chat, detecta desbalance, prueba pesos y reentrena ganador)",
+                    _, uso_sync_fn, uso_sync_outputs, uso_gancho = uso_red_ui.construir(
+                        bundle_state, result_state, engine, extra=preguntas_ui.construir, return_sync=True
                     )
-                    n_trials = gr.Slider(2, 50, value=10, step=1, label="Intentos")
-                    search_epochs = gr.Slider(5, 200, value=25, step=1, label="Épocas máximas por intento")
-                    retrain_epochs = gr.Slider(
-                        0, 200, value=60, step=5,
-                        label="Épocas de reentrenamiento final del ganador (0 = sin reentrenar)",
+                    with gr.Accordion("Inspeccionar ejemplos del conjunto Test", open=False, elem_classes=["compact-accordion"]):
+                        with gr.Row():
+                            with gr.Column(scale=1):
+                                sample_idx = gr.Number(value=0, precision=0, label="Índice del ejemplo de Test")
+                                with gr.Row(elem_classes=["btn-row"]):
+                                    show_btn = gr.Button("Predecir ejemplo")
+                                    rand_btn = gr.Button("Ejemplo aleatorio")
+                                sample_img = gr.Image(label="Imagen", visible=False, height=220)
+                                sample_row = gr.Dataframe(label="Features (crudas)", visible=False, wrap=True, elem_classes=["scroll-table"])
+                            with gr.Column(scale=1):
+                                sample_md = gr.Markdown()
+                                sample_label = gr.Label(label="Probabilidades", num_top_classes=5, visible=False)
+                    with gr.Row(elem_classes=["stage-footer"]):
+                        usar_back_btn = gr.Button("← Menú", variant="secondary", scale=0)
+                        with gr.Column(scale=3):
+                            gr.HTML("", elem_classes=["compact-html"], padding=False)
+                        usar_new_btn = gr.Button("+ Entrenar nuevo modelo", variant="primary", scale=1)
+
+            with gr.Tab("Benchmarks", id="benchmarks") as tab_benchmarks:
+                with gr.Column(elem_classes=["stage-window"]):
+                    gr.HTML(
+                        ui_theme.render_stage_header(
+                            "HISTORIAL",
+                            "Corridas guardadas y benchmarks",
+                            "Registro persistente de modelos entrenados en este proyecto junto con los benchmarks reproducibles.",
+                            show_rail=False,
+                        ),
+                        elem_classes=["tip-host"],
+                        padding=False,
                     )
-                    search_patience = gr.Slider(2, 30, value=8, step=1, label="Paciencia de Early Stopping")
-                    search_seed = gr.Number(value=0, precision=0, label="Semilla del sorteo")
-                    with gr.Accordion("Opciones manuales (si apagas Auto-Train inteligente)", open=False):
-                        search_cw = gr.Checkbox(value=False, label="Pesos por clase en todos los intentos")
-                        search_aug = gr.Checkbox(value=False, label="Data augmentation en todos los intentos (imágenes)")
-                    with gr.Row():
-                        search_btn = gr.Button("Buscar", variant="primary")
-                        search_stop = gr.Button("Detener", variant="stop")
-                with gr.Column(scale=2):
-                    search_status = gr.Markdown("Prepara los datos y pulsa **Buscar**.")
-                    search_table = gr.Dataframe(pd.DataFrame(columns=busqueda.TRIAL_COLUMNS), label="Intentos (mejor primero)", wrap=True)
-
-        with gr.Tab("3 · Evaluación en Test") as tab_evaluacion:
-            tab_evaluacion.select(lambda: "3 · Evaluación en Test", None, tab_state)
-            test_md = gr.Markdown("Las métricas aparecen al terminar el entrenamiento.")
-            with gr.Row():
-                test_table = gr.Dataframe(label="Métricas", scale=1)
-                ckpt_file = gr.File(label="Mejor checkpoint (.pt)", scale=1)
-            confusion = gr.Dataframe(label="Matriz de confusión (filas = real, columnas = predicho)", visible=False)
-            per_class = gr.Dataframe(label="Métricas por clase", visible=False)
-            scatter = gr.ScatterPlot(
-                None, x="real", y="predicho",
-                title="Predicho vs real (Test)", height=360, visible=False,
-            )
-            with gr.Row():
-                export_btn = gr.Button("Exportar resultados (JSON + CSV)")
-                export_files = gr.File(label="Resultados", file_count="multiple")
-
-        with gr.Tab("4 · Inferencia") as tab_inferencia:
-            tab_inferencia.select(lambda: "4 · Inferencia", None, tab_state)
-            with gr.Row():
-                with gr.Column(scale=1):
-                    sample_idx = gr.Number(value=0, precision=0, label="Índice del ejemplo de Test")
-                    with gr.Row():
-                        show_btn = gr.Button("Predecir ejemplo")
-                        rand_btn = gr.Button("Ejemplo aleatorio")
-                    sample_img = gr.Image(label="Imagen", visible=False, height=220)
-                    sample_row = gr.Dataframe(label="Features (crudas)", visible=False, wrap=True)
-                with gr.Column(scale=1):
-                    sample_md = gr.Markdown()
-                    sample_label = gr.Label(label="Probabilidades", num_top_classes=5, visible=False)
-            _, uso_sync_fn, uso_sync_outputs, uso_gancho = uso_red_ui.construir(
-                bundle_state, result_state, engine, extra=preguntas_ui.construir, return_sync=True
-            )
-
-        with gr.Tab("Benchmarks") as tab_benchmarks:
-            tab_benchmarks.select(lambda: "Benchmarks", None, tab_state)
-            gr.Markdown("### Corridas de esta sesión")
-            runs_table = gr.Dataframe(pd.DataFrame(columns=RUN_COLUMNS), wrap=True)
-            gr.Markdown("### Benchmarks de referencia (`scripts/benchmark.py`)")
-            saved_bench = gr.Markdown(load_saved_benchmarks())
+                    with gr.Accordion("Historial de corridas del proyecto", open=True, elem_classes=["compact-accordion"]):
+                        runs_table = gr.Dataframe(pd.DataFrame(columns=RUN_COLUMNS), wrap=True, elem_classes=["scroll-table"])
+                    with gr.Accordion("Benchmarks de referencia (scripts/benchmark.py y benchmark_automl.py)", open=False, elem_classes=["compact-accordion"]):
+                        saved_bench = gr.Markdown(load_saved_benchmarks())
+                    with gr.Row(elem_classes=["stage-footer"]):
+                        bench_back_btn = gr.Button("← Menú", variant="secondary", scale=0)
 
         # ----------------------------- eventos -----------------------------
+        step_btns = [step_datos, step_entrenar, step_test, step_usar]
+        nav_inputs = [
+            raw_state, bundle_state, result_state, eval_state, hp_state,
+            active_tab_state, entry_mode_state, runs_state,
+        ]
+        nav_outputs = [
+            wizard_chrome,
+            library_chrome,
+            *step_btns,
+            lib_crumb_html,
+            datos_header_html,
+            entrenar_header_html,
+            test_header_html,
+            usar_header_html,
+            prep_feedback_html,
+            datos_next_btn,
+            train_footer_html,
+            ent_next_btn,
+            test_footer_html,
+            usar_back_btn,
+            launchpad_hero_html,
+            hub_lib_html,
+            tab_entrenamiento,
+            tab_evaluacion,
+            main_tabs,
+            active_tab_state,
+            tab_state,
+        ]
+        nav_dest = [main_tabs, active_tab_state, entry_mode_state, tab_state]
+
+        def _usar_back(mode, b, ev):
+            if mode == "wizard":
+                return _go_to_tab("test", b, ev, "wizard")
+            return _go_to_tab("home", b, ev, "home")
+
+        for btn, tid, force_mode in (
+            (btn_home_wiz, "home", "home"),
+            (btn_home_lib, "home", "home"),
+            (datos_back_btn, "home", "home"),
+            (bench_back_btn, "home", "home"),
+            (home_train_btn, "datos", "wizard"),
+            (btn_lib_to_new, "datos", "wizard"),
+            (usar_new_btn, "datos", "wizard"),
+            (home_bench_btn, "benchmarks", "benchmarks"),
+            (step_datos, "datos", "wizard"),
+            (step_entrenar, "entrenar", "wizard"),
+            (step_test, "test", "wizard"),
+            (step_usar, "usar", "wizard"),
+            (datos_next_btn, "entrenar", "wizard"),
+            (ent_back_btn, "datos", "wizard"),
+            (ent_next_btn, "test", "wizard"),
+            (test_back_btn, "entrenar", "wizard"),
+            (test_next_btn, "usar", "wizard"),
+        ):
+            btn.click(
+                lambda b, ev, dest=tid, m=force_mode: _go_to_tab(dest, b, ev, m),
+                [bundle_state, eval_state],
+                nav_dest,
+            ).then(_sync_nav_and_missing, nav_inputs, nav_outputs)
+
+        lib_ev = home_lib_btn.click(
+            lambda b, ev: _go_to_tab("usar", b, ev, "library"),
+            [bundle_state, eval_state],
+            nav_dest,
+        ).then(_sync_nav_and_missing, nav_inputs, nav_outputs)
+        if getattr(uso_sync_fn, "refresh_bib", None):
+            lib_ev.then(*uso_sync_fn.refresh_bib)
+
+        usar_back_btn.click(
+            _usar_back,
+            [entry_mode_state, bundle_state, eval_state],
+            nav_dest,
+        ).then(_sync_nav_and_missing, nav_inputs, nav_outputs)
+
+        train_mode.change(
+            lambda m: (gr.update(visible=m == "auto"), gr.update(visible=m == "manual")),
+            train_mode,
+            [auto_mode_group, manual_mode_group],
+        )
+
         source.change(
-            lambda s: (gr.update(visible=s == SOURCE_BUILTIN), gr.update(visible=s == SOURCE_UPLOAD)),
-            source, [builtin, upload],
+            lambda s: (
+                gr.update(visible=s == SOURCE_BUILTIN),
+                gr.update(visible=s == SOURCE_UPLOAD),
+                gr.update(visible=s != SOURCE_WEB),
+                gr.update(visible=s == SOURCE_WEB),
+            ),
+            source,
+            [builtin, upload, load_btn, web_panel],
         )
         load_outputs = [
             raw_state, preview, gallery, target, task, exclude, data_info,
@@ -1406,103 +2124,8 @@ def build_demo() -> gr.Blocks:
         hp_outputs = [lr, batch, epochs, optim, wd, hidden, dropout, patience, *improvements]
         asist_reset = [revision_state, receta_state, asist_panel]
         enriq_reset = [enriq_state, enriq_md, enriq_props, enriq_run_btn, enriq_status]
-        for trigger in (load_btn.click, builtin.change):
-            trigger(load_source, [source, builtin, upload], load_outputs).then(
-                apply_preset, [source, builtin], hp_outputs
-            ).then(_ocultar_asistente, None, asist_reset).then(_ocultar_enriquecimiento, None, enriq_reset)
-        intake_continue.click(
-            continue_intake,
-            [intake_state, intake_sheet, intake_edits, intake_extra],
-            load_outputs,
-        ).then(_ocultar_asistente, None, asist_reset).then(
-            _ocultar_enriquecimiento, None, enriq_reset
-        ).then(
-            lambda: (None, gr.update(visible=False)), None, [train_adv_state, train_adv_box]
-        )
-        enriq_fuente.change(lambda f: gr.update(visible=f == "url_publica"), enriq_fuente, enriq_url)
-        enriq_diag_btn.click(
-            diagnosticar_enriquecimiento_ui,
-            [raw_state, target, exclude, enriq_pregunta],
-            [enriq_state, enriq_md, enriq_props, enriq_run_btn, enriq_status],
-        )
-        enriq_run_btn.click(
-            ejecutar_enriquecimiento_ui,
-            [raw_state, target, exclude, enriq_state, enriq_props, enriq_fuente, enriq_url, enriq_max],
-            [raw_state, preview, target, exclude, data_info, enriq_status, *asist_reset],
-        )
-        target.input(suggest_task, [raw_state, target], [task, exclude]).then(_ocultar_asistente, None, asist_reset)
-        asist_btn.click(
-            revisar_datos,
-            [raw_state, target],
-            [revision_state, asist_md, asist_props, *asist_preguntas, asist_panel, asist_result],
-        )
-        asist_apply.click(
-            aplicar_asistente,
-            [raw_state, revision_state, exclude, asist_props, *asist_preguntas],
-            [receta_state, exclude, asist_result],
-        )
-        prep_btn.click(
-            prepare_data,
-            [raw_state, target, task, exclude, seed, image_size, max_onehot, scaling, drop_dups, receta_state],
-            [bundle_state, prep_md, report, dist],
-        ).then(
-            sugerir_entrenamiento,
-            [bundle_state, prioridad_state],
-            [train_adv_state, train_adv_md, train_adv_box],
-        )
-        adv_btn.click(
-            sugerir_entrenamiento,
-            [bundle_state, prioridad_state],
-            [train_adv_state, train_adv_md, train_adv_box],
-        )
-        train_adv_ok.click(
-            aplicar_consejo_entrenamiento,
-            [train_adv_state],
-            [*hp_outputs, train_adv_state, train_adv_box, train_status],
-        )
-        train_adv_no.click(
-            descartar_consejo_entrenamiento,
-            None,
-            [train_adv_state, train_adv_box],
-        )
-        eval_inputs = [bundle_state, result_state, hp_state, runs_state]
-        eval_outputs = [eval_state, test_md, test_table, confusion, per_class, scatter, ckpt_file, runs_state, runs_table]
-        train_ev = train_btn.click(
-            run_training,
-            [bundle_state, lr, batch, epochs, optim, wd, hidden, dropout, patience, train_seed, *improvements],
-            [loss_plot, train_status, result_state, hp_state],
-        ).then(evaluate, eval_inputs, eval_outputs).then(uso_sync_fn, [bundle_state, result_state], uso_sync_outputs)
-        if uso_gancho:
-            train_ev.then(*uso_gancho)
-        stop_btn.click(stop_training, None, None)
-        search_ev = search_btn.click(
-            run_search,
-            [bundle_state, n_trials, search_epochs, search_patience, search_seed, train_seed,
-             search_cw, search_aug, prioridad_state, auto_mode, retrain_epochs],
-            [search_table, search_status, *hp_outputs, result_state, hp_state],
-        ).then(evaluate, eval_inputs, eval_outputs).then(uso_sync_fn, [bundle_state, result_state], uso_sync_outputs)
-        if uso_gancho:
-            search_ev.then(*uso_gancho)
-        search_stop.click(stop_training, None, None)
-        export_btn.click(export_results, [bundle_state, result_state, hp_state, eval_state, runs_state], export_files)
-        sample_outputs = [sample_img, sample_row, sample_md, sample_label]
-        show_btn.click(show_sample, [bundle_state, eval_state, sample_idx], sample_outputs)
-        rand_btn.click(random_index, bundle_state, sample_idx).then(
-            show_sample, [bundle_state, eval_state, sample_idx], sample_outputs
-        )
-        chat_inputs = [chat_in, chatbot, raw_state, target, task, exclude, revision_state, receta_state, bundle_state,
-                       result_state, hp_state, eval_state, prioridad_state, tab_state]
-        chat_outputs = [chatbot, chat_in, chat_prop_state, prop_md, prop_prio, prop_box]
-        chat_send.click(chat_enviar, chat_inputs, chat_outputs)
-        chat_in.submit(chat_enviar, chat_inputs, chat_outputs)
-        for b, texto in zip(sug_btns, SUGERENCIAS):
-            b.click(lambda t=texto: t, None, chat_in).then(chat_enviar, chat_inputs, chat_outputs)
-        prop_ok.click(
-            chat_aplicar,
-            [chat_prop_state, prop_prio, raw_state, exclude, chatbot],
-            [target, task, exclude, prioridad_state, chatbot, chat_prop_state, prop_box, *asist_reset],
-        ).then(_prioridad_md, prioridad_state, auto_prio_md)
-        prop_no.click(chat_descartar, chatbot, [chat_prop_state, prop_box, chatbot])
+        web_reset = [web_state, web_status, web_tables_dd, web_import_btn]
+
         # Al cambiar de dataset, la prioridad, el modelo y los reportes anteriores dejan de valer.
         stale_outputs = [
             prioridad_state, chat_prop_state, prop_box, auto_prio_md,
@@ -1523,11 +2146,183 @@ def build_demo() -> gr.Blocks:
             )
 
         for trigger in (load_btn.click, builtin.change):
-            trigger(_reset_session, None, stale_outputs)
+            trigger(load_source, [source, builtin, upload], load_outputs).then(
+                apply_preset, [source, builtin], hp_outputs
+            ).then(_ocultar_asistente, None, asist_reset).then(
+                _ocultar_enriquecimiento, None, enriq_reset
+            ).then(_reset_session, None, stale_outputs).then(
+                _sync_nav_and_missing, nav_inputs, nav_outputs
+            )
+
+        web_search_btn.click(buscar_web_ui, [web_modo, web_query], web_reset)
+        web_import_btn.click(
+            importar_tabla_web_ui,
+            [web_state, web_tables_dd],
+            load_outputs,
+        ).then(_ocultar_asistente, None, asist_reset).then(
+            _ocultar_enriquecimiento, None, enriq_reset
+        ).then(_reset_session, None, stale_outputs).then(
+            _sync_nav_and_missing, nav_inputs, nav_outputs
+        )
+
+        intake_continue.click(
+            continue_intake,
+            [intake_state, intake_sheet, intake_edits, intake_extra],
+            load_outputs,
+        ).then(_ocultar_asistente, None, asist_reset).then(
+            _ocultar_enriquecimiento, None, enriq_reset
+        ).then(
+            lambda: (None, gr.update(visible=False)), None, [train_adv_state, train_adv_box]
+        ).then(_sync_nav_and_missing, nav_inputs, nav_outputs)
+
+        enriq_fuente.change(lambda f: gr.update(visible=f == "url_publica"), enriq_fuente, enriq_url)
+        enriq_diag_btn.click(
+            diagnosticar_enriquecimiento_ui,
+            [raw_state, target, exclude, enriq_pregunta],
+            [enriq_state, enriq_md, enriq_props, enriq_run_btn, enriq_status],
+        )
+        enriq_run_btn.click(
+            ejecutar_enriquecimiento_ui,
+            [raw_state, target, exclude, enriq_state, enriq_props, enriq_fuente, enriq_url, enriq_max],
+            [raw_state, preview, target, exclude, data_info, enriq_status, *asist_reset],
+        ).then(_sync_nav_and_missing, nav_inputs, nav_outputs)
+
+        # Advertencias en vivo al mover controles con posibles efectos adversos
+        for ctrl in (scaling, max_onehot, drop_dups):
+            ctrl.change(
+                lambda s, m, d: ui_theme.render_alert(ui_theme.advertencias_preprocesamiento(s, m, d), nivel="warn"),
+                [scaling, max_onehot, drop_dups],
+                prep_warn_html,
+            )
+
+        train_warn_inputs = [bundle_state, lr, batch, epochs, hidden, dropout, wd, patience, bn_box, cw_box, aug_box]
+        _eval_train_warn = lambda *a: ui_theme.render_alert(ui_theme.advertencias_entrenamiento(*a), nivel="warn")
+        for ctrl in (lr, batch, epochs, hidden, dropout, wd, patience, bn_box, cw_box, aug_box):
+            ctrl.change(_eval_train_warn, train_warn_inputs, train_warn_html)
+
+        auto_warn_inputs = [n_trials, search_epochs, retrain_epochs, auto_mode]
+        _eval_auto_warn = lambda *a: ui_theme.render_alert(ui_theme.advertencias_autotrain(*a), nivel="warn")
+        for ctrl in auto_warn_inputs:
+            ctrl.change(_eval_auto_warn, auto_warn_inputs, auto_warn_html)
+
+        target.input(suggest_task, [raw_state, target], [task, exclude]).then(_ocultar_asistente, None, asist_reset)
+        asist_btn.click(
+            revisar_datos,
+            [raw_state, target],
+            [revision_state, asist_md, asist_props, *asist_preguntas, asist_panel, asist_result],
+        )
+        asist_apply.click(
+            aplicar_asistente,
+            [raw_state, revision_state, exclude, asist_props, *asist_preguntas],
+            [receta_state, exclude, asist_result],
+        )
+        prep_btn.click(
+            prepare_data,
+            [raw_state, target, task, exclude, seed, image_size, max_onehot, scaling, drop_dups, receta_state],
+            [bundle_state, prep_md, report, dist],
+        ).then(
+            lambda b: (
+                ("Datos preparados — ajusta y pulsa **Entrenar**.", "Datos preparados — pulsa **Ejecutar Auto-Train**.")
+                if b is not None
+                else (gr.skip(), gr.skip())
+            ),
+            bundle_state,
+            [train_status, search_status],
+        ).then(_eval_train_warn, train_warn_inputs, train_warn_html).then(
+            _sync_nav_and_missing, nav_inputs, nav_outputs
+        ).then(
+            lambda b: _notify("Datos preparados (80 / 10 / 10). Ya puedes continuar a 2 · Entrenar.")
+            if b is not None
+            else None,
+            bundle_state,
+            None,
+        )
+
+        adv_btn.click(
+            sugerir_entrenamiento,
+            [bundle_state, prioridad_state],
+            [train_adv_state, train_adv_md, train_adv_box],
+        )
+        train_adv_ok.click(
+            aplicar_consejo_entrenamiento,
+            [train_adv_state],
+            [*hp_outputs, train_adv_state, train_adv_box, train_status],
+        ).then(_eval_train_warn, train_warn_inputs, train_warn_html)
+        train_adv_no.click(
+            descartar_consejo_entrenamiento,
+            None,
+            [train_adv_state, train_adv_box],
+        )
+        eval_inputs = [bundle_state, result_state, hp_state, runs_state]
+        eval_outputs = [eval_state, test_md, test_table, confusion, per_class, scatter, ckpt_file, runs_state, runs_table]
+        train_ev = train_btn.click(
+            run_training,
+            [bundle_state, lr, batch, epochs, optim, wd, hidden, dropout, patience, train_seed, *improvements],
+            [loss_plot, train_status, result_state, hp_state],
+        ).then(evaluate, eval_inputs, eval_outputs).then(
+            uso_sync_fn, [bundle_state, result_state, hp_state], uso_sync_outputs
+        ).then(_sync_nav_and_missing, nav_inputs, nav_outputs).then(
+            lambda ev: _notify("Entrenamiento y evaluación en Test listos. Ya puedes revisar 3 · Test.")
+            if ev
+            else None,
+            eval_state,
+            None,
+        )
+        if uso_gancho:
+            train_ev.then(*uso_gancho)
+        stop_btn.click(stop_training, None, None)
+
+        search_ev = search_btn.click(
+            run_search,
+            [bundle_state, n_trials, search_epochs, search_patience, search_seed, train_seed,
+             search_cw, search_aug, prioridad_state, auto_mode, retrain_epochs],
+            [search_table, search_status, *hp_outputs, result_state, hp_state],
+        ).then(busqueda.sensitivity_from_table, search_table, search_sens_table).then(
+            evaluate, eval_inputs, eval_outputs
+        ).then(
+            uso_sync_fn, [bundle_state, result_state, hp_state], uso_sync_outputs
+        ).then(_sync_nav_and_missing, nav_inputs, nav_outputs).then(
+            lambda ev: _notify("Auto-Train y evaluación en Test listos. Ya puedes revisar 3 · Test.")
+            if ev
+            else None,
+            eval_state,
+            None,
+        )
+        if uso_gancho:
+            search_ev.then(*uso_gancho)
+        search_stop.click(stop_training, None, None)
+
+        export_btn.click(export_results, [bundle_state, result_state, hp_state, eval_state, runs_state], export_files)
+        sample_outputs = [sample_img, sample_row, sample_md, sample_label]
+        show_btn.click(show_sample, [bundle_state, eval_state, sample_idx], sample_outputs)
+        rand_btn.click(random_index, bundle_state, sample_idx).then(
+            show_sample, [bundle_state, eval_state, sample_idx], sample_outputs
+        )
+        chat_inputs = [chat_in, chatbot, raw_state, target, task, exclude, revision_state, receta_state, bundle_state,
+                       result_state, hp_state, eval_state, prioridad_state, tab_state]
+        chat_outputs = [chatbot, chat_in, chat_prop_state, prop_md, prop_prio, prop_box]
+        chat_send.click(chat_enviar, chat_inputs, chat_outputs)
+        chat_in.submit(chat_enviar, chat_inputs, chat_outputs)
+        for b, texto in zip(sug_btns, SUGERENCIAS):
+            b.click(lambda t=texto: t, None, chat_in).then(chat_enviar, chat_inputs, chat_outputs)
+        prop_ok.click(
+            chat_aplicar,
+            [chat_prop_state, prop_prio, raw_state, exclude, chatbot],
+            [target, task, exclude, prioridad_state, chatbot, chat_prop_state, prop_box, *asist_reset],
+        ).then(_prioridad_md, prioridad_state, auto_prio_md)
+        prop_no.click(chat_descartar, chatbot, [chat_prop_state, prop_box, chatbot])
+
         demo.load(load_source, [source, builtin, upload], load_outputs).then(
             apply_preset, [source, builtin], hp_outputs
-        )
+        ).then(_sync_nav_and_missing, nav_inputs, nav_outputs)
         demo.load(lambda: load_saved_benchmarks(), None, saved_bench)
+        demo.load(
+            lambda: (hist := _cargar_historial_corridas(), pd.DataFrame(hist, columns=RUN_COLUMNS)),
+            None,
+            [runs_state, runs_table],
+        )
+        if getattr(uso_sync_fn, "refresh_bib", None):
+            demo.load(*uso_sync_fn.refresh_bib)
     return demo
 
 

@@ -19,6 +19,7 @@ Las funciones sin ``gr.`` en la firma son puras y se prueban sin levantar la int
 from __future__ import annotations
 
 import atexit
+import os
 import shutil
 import tempfile
 from datetime import datetime
@@ -29,13 +30,25 @@ import gradio as gr
 import pandas as pd
 
 import data_manager as dm
-from uso_red import paquete
+import ui_theme
+from uso_red import biblioteca, paquete
 from uso_red.predictor import Prediccion, Predictor, _fmt
 
 FILAS_VISTA = 200  # filas del resultado por lotes que se muestran en pantalla
 CAMPOS_POR_FILA = 3
 TAREAS = {"classification": "clasificación", "regression": "predicción de un número (regresión)"}
 _TEMP_DIRS: list[Path] = []
+_TEST_BIB_DIR: Path | None = None
+
+
+def _bib_dir() -> Path:
+    global _TEST_BIB_DIR
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        if _TEST_BIB_DIR is None:
+            _TEST_BIB_DIR = Path(tempfile.mkdtemp(prefix="automl_bib_test_"))
+            _TEMP_DIRS.append(_TEST_BIB_DIR)
+        return _TEST_BIB_DIR
+    return biblioteca.DEFAULT_BIBLIOTECA_DIR
 
 
 def _cleanup_temp_dirs() -> None:
@@ -79,7 +92,7 @@ def describir(predictor: Predictor | None) -> str:
     elif f.get("imagen"):
         im = f["imagen"]
         lineas.append(f"**Pide una imagen**; se reduce a {im['tamano']}×{im['tamano']} en {'grises' if im['canales'] == 1 else 'color'}.")
-    lineas += [f"⚠️ {a.mensaje}" for a in predictor.avisos_modelo()]
+    lineas += [f"Aviso: {a.mensaje}" for a in predictor.avisos_modelo()]
     return "\n\n".join(lineas)
 
 
@@ -139,9 +152,9 @@ def predecir_archivo(predictor: Predictor | None, ruta: str | Path | None) -> tu
         lineas.append(f"Predicción promedio {_fmt(v.mean())} (de {_fmt(v.min())} a {_fmt(v.max())}).")
     con_avisos = int((tabla[avisos_col] != "").sum())
     if con_avisos:
-        lineas.append(f"⚠️ {con_avisos} filas traen avisos (columna `{avisos_col}`).")
+        lineas.append(f"Aviso: {con_avisos} filas traen avisos (columna `{avisos_col}`).")
     if faltan:
-        lineas.append(f"⚠️ El archivo no trae {', '.join(f'`{c}`' for c in faltan)}: se usó el valor típico de Train.")
+        lineas.append(f"Aviso: El archivo no trae {', '.join(f'`{c}`' for c in faltan)}: se usó el valor típico de Train.")
     vista = tabla[nuevas + list(df.columns)].head(FILAS_VISTA)
     return "\n\n".join(lineas), vista, salida
 
@@ -216,9 +229,9 @@ def _campo(e: dict[str, Any], valor: Any) -> gr.components.Component:
     return gr.Number(value=valor, label=nombre, info=info, precision=0 if e.get("entero") else None)
 
 
-def _a_gradio(fn: Callable, *args: Any) -> Any:
+def _a_gradio(fn: Callable, *args: Any, **kwargs: Any) -> Any:
     try:
-        return fn(*args)
+        return fn(*args, **kwargs)
     except (ValueError, KeyError, FileNotFoundError) as exc:
         raise gr.Error(str(exc)) from exc
 
@@ -244,81 +257,157 @@ def construir(
     motor = engine or (lambda: None)
     predictor_state = gr.State(None)
 
-    gr.Markdown("---\n## Usar el modelo\nHazle preguntas a la red ya entrenada: una fila, una imagen o un archivo completo.")
-    with gr.Row():
-        with gr.Column(scale=1):
-            sesion_btn = gr.Button("Usar el modelo recién entrenado", variant="primary")
-            exportar_btn = gr.Button("Exportar modelo (.zip)")
-            paquete_file = gr.File(label="Modelo exportado", interactive=False, height=90)
-        with gr.Column(scale=1):
-            subir = gr.File(label="…o abre un modelo exportado (.zip o .pt)", file_types=[".zip", ".pt"], height=150)
+    def _bib_estado(nota: str = ""):
+        bdir = _bib_dir()
+        opts = biblioteca.opciones_dropdown(bdir)
+        val = opts[0][1] if opts else None
+        tabla = biblioteca.tabla_modelos(bdir)
+        msg = nota or (
+            f"Hay **{len(opts)}** red(es) guardada(s) en disco (`checkpoints/biblioteca/`)."
+            if opts
+            else "Aún no hay redes guardadas. Entrena una en la pestaña 2 o Auto-Train y se guardará aquí automáticamente."
+        )
+        return gr.update(choices=opts, value=val), tabla, msg
+
+    with gr.Group():
+        gr.HTML(
+            ui_theme.render_section_tip(
+                "Redes guardadas (persisten entre sesiones)",
+                "Cada red entrenada se guarda automáticamente en checkpoints/biblioteca/. "
+                "Puedes recargarla en cualquier sesión o tras reiniciar Docker sin reentrenar.",
+            ),
+            elem_classes=["tip-host"],
+            padding=False,
+        )
+        gr.HTML(
+            ui_theme.render_option_tip(
+                "Biblioteca persistente",
+                "Selecciona una red guardada en disco para cargarla sin volver a entrenar o eliminarla de la lista.",
+            ),
+            elem_classes=["tip-host"],
+            padding=False,
+        )
+        bib_dd = gr.Dropdown(
+            label="Redes guardadas",
+            choices=[],
+            value=None,
+            interactive=True,
+        )
+        with gr.Row(elem_classes=["btn-row"]):
+            bib_load_btn = gr.Button("Cargar red guardada", variant="primary")
+            bib_refresh_btn = gr.Button("Actualizar lista")
+            bib_del_btn = gr.Button("Eliminar guardada", variant="stop")
+        bib_status = gr.Markdown()
+        with gr.Accordion("Ver historial de redes guardadas", open=False, elem_classes=["compact-accordion"]):
+            bib_table = gr.Dataframe(
+                pd.DataFrame(columns=biblioteca.BIBLIOTECA_COLUMNS),
+                label="Biblioteca persistente",
+                interactive=False,
+                wrap=True,
+                elem_classes=["scroll-table"],
+            )
+
+    gr.HTML(
+        ui_theme.render_section_tip(
+            "Usar el modelo",
+            "Carga la red recién entrenada o abre un paquete .zip/.pt para hacer predicciones individuales, "
+            "simulaciones «¿Qué pasaría si…?» o predicciones por lotes en CSV.",
+        ),
+        elem_classes=["tip-host"],
+        padding=False,
+    )
+    gr.HTML(
+        ui_theme.render_option_tip(
+            "Cargar o exportar",
+            "Conecta el último modelo entrenado en esta sesión, o abre/descarga paquetes portables (.zip / .pt).",
+        ),
+        elem_classes=["tip-host"],
+        padding=False,
+    )
+    sesion_btn = gr.Button("Usar el modelo recién entrenado", variant="primary")
+    with gr.Accordion("Exportar o abrir paquete (.zip / .pt)", open=False, elem_classes=["compact-accordion"]):
+        with gr.Row():
+            with gr.Column(scale=1):
+                exportar_btn = gr.Button("Exportar modelo (.zip)")
+                paquete_file = gr.File(label="Modelo exportado", interactive=False, height=90)
+            with gr.Column(scale=1):
+                subir = gr.File(label="…o abre un modelo exportado (.zip o .pt)", file_types=[".zip", ".pt"], height=130)
     ficha_md = gr.Markdown(describir(None))
     gancho = extra(predictor_state) if extra else None
 
-    gr.Markdown("### Una predicción")
-    with gr.Row():
-        with gr.Column(scale=3):
-            @gr.render(inputs=predictor_state)
-            def formulario(predictor: Predictor | None):
-                if predictor is None:
-                    gr.Markdown("*El formulario aparece al cargar un modelo.*")
-                    return
-                if predictor.tipo == "image":
-                    imagen = gr.Image(type="filepath", label="Imagen", height=240)
-                    boton = gr.Button("Predecir imagen", variant="primary")
+    with gr.Accordion("Una predicción y simulación «¿Qué pasaría si…?»", open=True, elem_classes=["compact-accordion"]):
+        gr.HTML(
+            ui_theme.render_option_tip(
+                "Predicción y simulación",
+                "Predecir calcula la salida para una fila; «¿Qué pasaría si…?» varía una entrada manteniendo "
+                "el resto fijo.",
+            ),
+            elem_classes=["tip-host"],
+            padding=False,
+        )
+        with gr.Row():
+            with gr.Column(scale=3):
+                @gr.render(inputs=predictor_state)
+                def formulario(predictor: Predictor | None):
+                    if predictor is None:
+                        gr.Markdown("*El formulario aparece al cargar un modelo.*")
+                        return
+                    if predictor.tipo == "image":
+                        imagen = gr.Image(type="filepath", label="Imagen", height=240)
+                        boton = gr.Button("Predecir imagen", variant="primary")
+                        boton.click(
+                            lambda p, img: _mostrar(_a_gradio(_predecir_imagen, p, img)),
+                            [predictor_state, imagen], [resultado_md, resultado_label],
+                        )
+                        return
+                    entradas = predictor.esquema()["entradas"]
+                    ejemplo = predictor.ejemplo()
+                    nombres = [e["nombre"] for e in entradas]
+                    campos = []
+                    for i in range(0, len(entradas), CAMPOS_POR_FILA):
+                        with gr.Row():
+                            campos += [_campo(e, ejemplo.get(e["nombre"])) for e in entradas[i : i + CAMPOS_POR_FILA]]
+                    boton = gr.Button("Predecir", variant="primary")
                     boton.click(
-                        lambda p, img: _mostrar(_a_gradio(_predecir_imagen, p, img)),
-                        [predictor_state, imagen], [resultado_md, resultado_label],
-                    )
-                    return
-                entradas = predictor.esquema()["entradas"]
-                ejemplo = predictor.ejemplo()
-                nombres = [e["nombre"] for e in entradas]
-                campos = []
-                for i in range(0, len(entradas), CAMPOS_POR_FILA):
-                    with gr.Row():
-                        campos += [_campo(e, ejemplo.get(e["nombre"])) for e in entradas[i : i + CAMPOS_POR_FILA]]
-                boton = gr.Button("Predecir", variant="primary")
-                boton.click(
-                    lambda p, *vals: _mostrar(_a_gradio(predecir_valores, p, dict(zip(nombres, vals)))),
-                    [predictor_state, *campos], [resultado_md, resultado_label],
-                )
-
-                with gr.Accordion("¿Qué pasaría si…?", open=False):
-                    gr.Markdown("Cambia **un** dato de la fila de arriba y mira cómo responde la red.")
-                    with gr.Row():
-                        columna_dd = gr.Dropdown(choices=nombres, value=nombres[0], label="Dato a cambiar")
-                        nuevo_tb = gr.Textbox(label="Nuevo valor", placeholder=pista(predictor, nombres[0]))
-                    with gr.Row():
-                        comparar_btn = gr.Button("Comparar")
-                        barrer_btn = gr.Button("Ver todo su rango")
-                    gr.Markdown("*El resultado aparece a la derecha.*")
-
-                columna_dd.change(lambda p, c: gr.update(placeholder=pista(p, c), value=""), [predictor_state, columna_dd], nuevo_tb)
-                n = len(campos)
-                comparar_btn.click(
-                    lambda p, *a: _a_gradio(comparar, p, dict(zip(nombres, a[:n])), a[n], a[n + 1]),
-                    [predictor_state, *campos, columna_dd, nuevo_tb], que_md,
-                )
-
-                def _barrer(p, *a):
-                    texto, datos, categorica = _a_gradio(barrer, p, dict(zip(nombres, a[:n])), a[n])
-                    return (
-                        texto,
-                        gr.update(value=datos, visible=not categorica),
-                        gr.update(value=datos, visible=categorica),
+                        lambda p, *vals: _mostrar(_a_gradio(predecir_valores, p, dict(zip(nombres, vals)))),
+                        [predictor_state, *campos], [resultado_md, resultado_label],
                     )
 
-                barrer_btn.click(_barrer, [predictor_state, *campos, columna_dd], [que_md, linea, barras])
-        with gr.Column(scale=2):
-            resultado_md = gr.Markdown()
-            resultado_label = gr.Label(label="Probabilidades", num_top_classes=5, visible=False)
-            # Fuera del render: las gráficas creadas dentro de gr.render no aparecen al hacerlas visibles.
-            que_md = gr.Markdown()
-            linea = gr.LinePlot(x="valor", y="y", color="serie", height=300, visible=False)
-            barras = gr.BarPlot(x="valor", y="y", color="serie", height=300, visible=False)
+                    with gr.Accordion("¿Qué pasaría si…?", open=False, elem_classes=["compact-accordion"]):
+                        gr.Markdown("Cambia **un** dato de la fila de arriba y mira cómo responde la red.")
+                        with gr.Row():
+                            columna_dd = gr.Dropdown(choices=nombres, value=nombres[0], label="Dato a cambiar")
+                            nuevo_tb = gr.Textbox(label="Nuevo valor", placeholder=pista(predictor, nombres[0]))
+                        with gr.Row():
+                            comparar_btn = gr.Button("Comparar")
+                            barrer_btn = gr.Button("Ver todo su rango")
+                        gr.Markdown("*El resultado aparece a la derecha.*")
 
-    with gr.Accordion("Varias filas a la vez (CSV)", open=False):
+                    columna_dd.change(lambda p, c: gr.update(placeholder=pista(p, c), value=""), [predictor_state, columna_dd], nuevo_tb)
+                    n = len(campos)
+                    comparar_btn.click(
+                        lambda p, *a: _a_gradio(comparar, p, dict(zip(nombres, a[:n])), a[n], a[n + 1]),
+                        [predictor_state, *campos, columna_dd, nuevo_tb], que_md,
+                    )
+
+                    def _barrer(p, *a):
+                        texto, datos, categorica = _a_gradio(barrer, p, dict(zip(nombres, a[:n])), a[n])
+                        return (
+                            texto,
+                            gr.update(value=datos, visible=not categorica),
+                            gr.update(value=datos, visible=categorica),
+                        )
+
+                    barrer_btn.click(_barrer, [predictor_state, *campos, columna_dd], [que_md, linea, barras])
+            with gr.Column(scale=2):
+                resultado_md = gr.Markdown()
+                resultado_label = gr.Label(label="Probabilidades", num_top_classes=5, visible=False)
+                # Fuera del render: las gráficas creadas dentro de gr.render no aparecen al hacerlas visibles.
+                que_md = gr.Markdown()
+                linea = gr.LinePlot(x="valor", y="y", color="serie", height=300, visible=False)
+                barras = gr.BarPlot(x="valor", y="y", color="serie", height=300, visible=False)
+
+    with gr.Accordion("Varias filas a la vez (CSV)", open=False, elem_classes=["compact-accordion"]):
         gr.Markdown("Sube un CSV con las mismas columnas que el dataset original (la columna objetivo puede venir o no).")
         csv_in = gr.File(label="CSV a predecir", file_types=[".csv", ".tsv", ".txt", ".data"], height=120)
         lote_btn = gr.Button("Predecir el archivo")
@@ -332,29 +421,57 @@ def construir(
         oculto = gr.update(value=None, visible=False)
         return predictor, describir(predictor), "", oculto, "", oculto, oculto
 
+    def _cargar_desde_bib(archivo: str | None):
+        pred = _a_gradio(biblioteca.cargar_modelo, archivo or "", engine=motor(), directorio=_bib_dir())
+        return _cargar(pred)
+
+    def _eliminar_de_bib(archivo: str | None):
+        if not archivo:
+            raise gr.Error("Elige primero una red guardada para eliminar.")
+        _a_gradio(biblioteca.eliminar_modelo, archivo, directorio=_bib_dir())
+        return _bib_estado("Red eliminada de la biblioteca.")
+
     eventos = [
         sesion_btn.click(lambda b, r: _cargar(_a_gradio(usar_sesion, b, r, motor())), [bundle_state, result_state], cargado),
         subir.upload(lambda f: _cargar(_a_gradio(Predictor.desde_paquete, f, None, motor())), subir, cargado),
+        bib_load_btn.click(_cargar_desde_bib, [bib_dd], cargado),
     ]
     if gancho:
         for evento in eventos:
             evento.then(*gancho)
+    bib_refresh_btn.click(lambda: _bib_estado(), None, [bib_dd, bib_table, bib_status])
+    bib_del_btn.click(_eliminar_de_bib, [bib_dd], [bib_dd, bib_table, bib_status])
     exportar_btn.click(lambda b, r: str(_a_gradio(exportar_sesion, b, r, motor())), [bundle_state, result_state], paquete_file)
     lote_btn.click(
         lambda p, f: (lambda md, vista, ruta: (md, vista, str(ruta)))(*_a_gradio(predecir_archivo, p, f)),
         [predictor_state, csv_in], [lote_md, lote_tabla, lote_file],
     )
     if return_sync:
-        sync_outputs = [*cargado, paquete_file]
+        sync_outputs = [*cargado, paquete_file, bib_dd, bib_table, bib_status]
 
-        def sync_fn(bundle: Any, result: Any):
+        def sync_fn(bundle: Any, result: Any, hp: dict | None = None):
             if bundle is None or result is None:
                 return (gr.skip(),) * len(sync_outputs)
             eng = motor()
             predictor = usar_sesion(bundle, result, eng)
-            zip_path = exportar_sesion(bundle, result, eng)
-            return (*_cargar(predictor), str(zip_path))
+            origen_txt = str((hp or {}).get("origen") or "manual")
+            try:
+                entrada = biblioteca.guardar_modelo(
+                    bundle,
+                    result,
+                    engine=eng,
+                    origen=origen_txt,
+                    directorio=_bib_dir(),
+                )
+                zip_path = Path(entrada["ruta_zip"])
+                nota_bib = f"Red guardada automáticamente en biblioteca (`{zip_path.name}`)."
+            except Exception:
+                zip_path = exportar_sesion(bundle, result, eng)
+                nota_bib = ""
+            dd_upd, tbl_df, bib_msg = _bib_estado(nota_bib)
+            return (*_cargar(predictor), str(zip_path), dd_upd, tbl_df, bib_msg)
 
+        sync_fn.refresh_bib = (lambda: _bib_estado(), None, [bib_dd, bib_table, bib_status])
         return predictor_state, sync_fn, sync_outputs, gancho
     return predictor_state
 

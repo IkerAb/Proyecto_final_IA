@@ -11,3 +11,5 @@ __pycache__/
 # Pesos y checkpoints generados al entrenar
 *.pt
 models/
+estudiantes/equipo_automl/checkpoints/biblioteca/
+estudiantes/equipo_automl/resultados/historial_corridas.json

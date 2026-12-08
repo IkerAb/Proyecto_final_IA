@@ -10,6 +10,7 @@ from typing import Any
 
 import gradio as gr
 
+import ui_theme
 from asistente.preguntas_red import _fmt, responder, saludo
 
 CASO_VACIO: dict[str, Any] = {"caso": {}, "modelo": None}
@@ -42,13 +43,17 @@ def enviar(mensaje: str, historial: list[dict[str, Any]] | None, estado: dict[st
 def construir(predictor_state: gr.State) -> tuple:
     """Crea la caja y devuelve ``(fn, entradas, salidas)`` para refrescarla al cargar un modelo."""
     estado = gr.State(dict(CASO_VACIO))
-    with gr.Group():
-        gr.Markdown(
-            "### 💬 Pregúntale a tu modelo\n"
-            "Escribe el caso con tus palabras. Qwen saca los datos de tu mensaje, la red responde y Qwen te "
-            "lo explica. Puedes seguir con «¿y si…?» para cambiar un dato."
+    with gr.Accordion("Pregúntale a tu modelo (chat en lenguaje natural)", open=False, elem_classes=["compact-accordion"]):
+        gr.HTML(
+            ui_theme.render_section_tip(
+                "Pregúntale a tu modelo",
+                "Escribe un caso con tus palabras. Qwen extrae las columnas, la red PyTorch predice y "
+                "luego se explica el resultado. Puedes seguir con «¿y si…?» para cambiar un dato.",
+            ),
+            elem_classes=["tip-host"],
+            padding=False,
         )
-        chat = gr.Chatbot(value=[{"role": "assistant", "content": saludo(None)}], type="messages", height=340,
+        chat = gr.Chatbot(value=[{"role": "assistant", "content": saludo(None)}], type="messages", height=280,
                           show_label=False)
         with gr.Row():
             caja = gr.Textbox(placeholder="Ej.: una flor con pétalo de 5 cm de largo, ¿qué especie es?",
