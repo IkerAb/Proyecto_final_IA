@@ -11,8 +11,9 @@ import pytest
 
 import data_manager as dm
 import trainer_engine as engine
-from asistente import decision, preguntas_red as pr, preguntas_ui
-from uso_red import Predictor
+from asistente import decision, preguntas_red as pr, preguntas_ui, significados
+from intake.llm_client import opciones_contexto
+from uso_red import Predictor, paquete
 
 
 def _entrenar(bundle, **kwargs):
@@ -61,6 +62,11 @@ def _qwen(monkeypatch, salidas):
     return llamadas
 
 
+def _interpreta(*datos, intencion="predecir"):
+    return {"intencion": intencion, "columna": None,
+            "datos": [{"cita": c, "columna": col, "valor": v} for c, col, v in datos]}
+
+
 # ---------------------------------------------------------------------------
 # Sin Qwen: reglas
 # ---------------------------------------------------------------------------
@@ -99,8 +105,8 @@ def test_sin_modelo_o_con_modelo_de_imagenes():
 
 def test_qwen_interpreta_y_explica(monkeypatch, iris):
     llamadas = _qwen(monkeypatch, [
-        {"intencion": "predecir", "columna": None,
-         "valores": {"sepal_length": 5.1, "sepal_width": 3.5, "petal_length": 1.4, "petal_width": 0.2}},
+        _interpreta(("sépalo de 5.1", "sepal_length", 5.1), ("por 3.5", "sepal_width", 3.5),
+                    ("pétalo de 1.4", "petal_length", 1.4), ("por 0.2", "petal_width", 0.2)),
         {"respuesta": "Es Iris-setosa y el modelo está muy seguro."},
     ])
     r = pr.responder("una flor con sépalo de 5.1 por 3.5 y pétalo de 1.4 por 0.2", iris)
@@ -108,13 +114,12 @@ def test_qwen_interpreta_y_explica(monkeypatch, iris):
     assert r["caso"]["petal_width"] == 0.2 and "Supuse" not in r["respuesta"]
     esquema = llamadas[0]["schema"]
     assert esquema["properties"]["intencion"]["enum"] == list(pr.INTENCIONES)
-    assert esquema["properties"]["valores"]["properties"]["petal_length"]["type"] == ["number", "null"]
+    assert "petal_length" in esquema["properties"]["datos"]["items"]["properties"]["columna"]["enum"]
 
 
 def test_qwen_no_puede_inventar_valores(monkeypatch, iris):
     _qwen(monkeypatch, [
-        {"intencion": "predecir", "columna": None,
-         "valores": {"petal_length": 4.0, "sepal_width": 3.0, "sepal_length": None, "petal_width": None}},
+        _interpreta(("mide 4 cm", "petal_length", 4.0), ("el pétalo", "sepal_width", 3.0)),
         {"respuesta": "Sale versicolor."},
     ])
     r = pr.responder("el pétalo mide 4 cm", iris)
@@ -124,9 +129,9 @@ def test_qwen_no_puede_inventar_valores(monkeypatch, iris):
 
 def test_categoria_debe_salir_del_mensaje(monkeypatch, clientes):
     _qwen(monkeypatch, [
-        {"intencion": "predecir", "columna": None, "valores": {"edad": 25, "plan": "basico"}},
+        _interpreta(("25 años", "edad", 25), ("plan básico", "plan", "basico")),
         {"respuesta": "Es probable que se dé de baja."},
-        {"intencion": "predecir", "columna": None, "valores": {"edad": 30, "plan": "premium"}},
+        _interpreta(("30 años", "edad", 30), ("plan premium", "plan", "premium")),
         {"respuesta": "Probablemente se queda."},
     ])
     r = pr.responder("un cliente de 25 años con plan básico", clientes)
@@ -137,7 +142,7 @@ def test_categoria_debe_salir_del_mensaje(monkeypatch, clientes):
 
 def test_explicacion_con_numeros_inventados_usa_la_frase_fija(monkeypatch, iris):
     _qwen(monkeypatch, [
-        {"intencion": "predecir", "columna": None, "valores": {"petal_length": 5, "petal_width": 1.8}},
+        _interpreta(("midiera 5", "petal_length", 5), ("por 1.8", "petal_width", 1.8)),
         {"respuesta": "Es virginica con 73% de seguridad."},
     ])
     caso = {"sepal_length": 5.1, "sepal_width": 3.5, "petal_length": 1.4, "petal_width": 0.2}
@@ -155,9 +160,127 @@ def test_si_qwen_falla_se_usan_las_reglas(monkeypatch, iris):
 
 
 def test_qwen_recorrer(monkeypatch, iris):
-    _qwen(monkeypatch, [{"intencion": "recorrer", "columna": "petal_length", "valores": {}}])
+    _qwen(monkeypatch, [{"intencion": "recorrer", "columna": "petal_length", "datos": []}])
     r = pr.responder("¿cómo influye el largo del pétalo?", iris)
     assert r["intencion"] == "recorrer" and "«petal_length»" in r["respuesta"] and pr.NOTA_CAUSA in r["respuesta"]
+
+
+_ENTRADAS = [
+    {"nombre": "Height", "tipo": "numerica", "min": 1.45, "max": 1.98},
+    {"nombre": "Weight", "tipo": "numerica", "min": 39.0, "max": 173.0},
+    {"nombre": "Age", "tipo": "numerica", "min": 14.0, "max": 61.0},
+    {"nombre": "Gender", "tipo": "categoria", "categorias": ["Female", "Male"]},
+    {"nombre": "SMOKE", "tipo": "categoria", "categorias": ["no", "yes"]},
+]
+
+
+@pytest.mark.parametrize("cita, columna, valor", [
+    ("mujer", "Gender", "Female"),
+    ("fumo", "SMOKE", "yes"),
+    ("160 cm", "Height", 1.6),
+    ("1 metro 70", "Height", 1.7),
+    ("uno setenta", "Height", 1.7),
+    ("ochenta kilos", "Weight", 80),
+    ("ciento diez kilos", "Weight", 110),
+    ("treinta y dos años", "Age", 32),
+    ("veinticinco años", "Age", 25),
+    ("200 libras", "Weight", 90.7),
+])
+def test_acepta_datos_dichos_con_otras_palabras(cita, columna, valor):
+    ok, fuera = pr._aterrizar({columna: valor}, f"soy así: {cita}.", _ENTRADAS, {columna: cita})
+    assert ok == {columna: valor} and not fuera
+
+
+def test_las_claves_del_significado_respaldan_el_numero():
+    entradas = [{"nombre": "verduras", "tipo": "numerica", "min": 1, "max": 3,
+                 "descripcion": "frecuencia (1 nunca, 2 a veces, 3 siempre)"}]
+    cita = {"verduras": "casi siempre como verduras"}
+    assert pr._aterrizar({"verduras": 3}, cita["verduras"], entradas, cita)[0] == {"verduras": 3}
+    assert pr._aterrizar({"verduras": 1}, cita["verduras"], entradas, cita)[1] == ["verduras"]
+
+
+def test_libras_meses_y_ceros():
+    entradas = [{"nombre": "Weight", "tipo": "numerica", "min": 39, "max": 173},
+                {"nombre": "antiguedad_meses", "tipo": "numerica", "min": 0, "max": 72},
+                {"nombre": "llamadas", "tipo": "numerica", "min": 0, "max": 10}]
+    citas = {"Weight": "200 libras", "antiguedad_meses": "dos años", "llamadas": "nunca ha llamado"}
+    mensaje = "peso 200 libras, cliente hace dos años, nunca ha llamado"
+    ok, fuera = pr._aterrizar({"Weight": 200, "antiguedad_meses": 24, "llamadas": 0}, mensaje, entradas, citas)
+    assert ok == {"Weight": 90.72, "antiguedad_meses": 24, "llamadas": 0} and not fuera
+
+
+def test_el_contexto_crece_solo_si_el_pedido_no_cabe():
+    assert opciones_contexto("s" * 1000, "u" * 2000, 400) == {}
+    assert opciones_contexto("s" * 1000, "u" * 15000, 800) == {"num_ctx": 8192}
+    assert opciones_contexto("s", "u" * 100_000, 800) == {"num_ctx": 16384}
+
+
+@pytest.mark.parametrize("mensaje, cita, columna, valor", [
+    ("no sé mi estatura", "no sé mi estatura", "Height", 1.75),  # inventado: la cita no tiene números
+    ("no sé si soy hombre", "no sé si soy hombre", "Gender", "Male"),
+    ("no fumo", "no", "SMOKE", "no"),  # un «no» suelto no respalda nada
+    ("mido 160 cm", "no fumo", "SMOKE", "no"),  # la cita no está en el mensaje
+    ("peso 80", "peso 80", "Weight", 0.8),  # 80 ya cabe en la columna: no hay conversión
+    ("tengo 25 años", "25 años", "Age", 52),
+    ("soy mujer", "mujer", "Gender", "Otro"),
+])
+def test_descarta_datos_sin_respaldo(mensaje, cita, columna, valor):
+    ok, fuera = pr._aterrizar({columna: valor}, mensaje, _ENTRADAS, {columna: cita})
+    assert not ok and fuera == [columna]
+
+
+def test_muestra_lo_entendido_y_avisa_si_no_hay_datos_nuevos(monkeypatch, clientes):
+    llamadas = _qwen(monkeypatch, [
+        _interpreta(("veinticinco años", "edad", 25), ("el barato", "plan", "basico")),
+        {"respuesta": "Es probable que se dé de baja."},
+        _interpreta(),
+    ])
+    r = pr.responder("tiene veinticinco años y paga el barato", clientes)
+    assert r["caso"] == {"edad": 25, "plan": "basico"}
+    assert "«el barato» → plan = basico" in r["respuesta"]
+    r = pr.responder("¿y si le llamamos?", clientes, r["caso"])
+    assert r["respuesta"].startswith("No saqué ningún dato nuevo") and len(llamadas) == 3
+
+
+# ---------------------------------------------------------------------------
+# Significado de las columnas
+# ---------------------------------------------------------------------------
+
+
+def test_lee_lineas_de_documentacion_sin_llm(monkeypatch):
+    _sin_qwen(monkeypatch)
+    doc = "Variables:\n- CAEC: come entre comidas\n* calc = bebe alcohol\nx_1 (num) - visitas al mes\notra: nada"
+    assert significados.desde_documentacion(doc, ["CAEC", "CALC", "x_1", "x_10"]) == {
+        "CAEC": "come entre comidas", "CALC": "bebe alcohol", "x_1": "visitas al mes"}
+
+
+def test_qwen_solo_describe_columnas_que_la_documentacion_menciona(monkeypatch):
+    llamadas = _qwen(monkeypatch, [{"CAEC": "Come entre comidas"}])
+    doc = "El campo CAEC registra si la persona picotea."
+    assert significados.desde_documentacion(doc, ["CAEC", "SCC"]) == {"CAEC": "Come entre comidas"}
+    assert list(llamadas[0]["schema"]["properties"]) == ["CAEC"]
+
+
+def test_los_significados_viajan_en_el_zip_y_llegan_a_qwen(monkeypatch, tmp_path):
+    bundle = dm.load_builtin("Iris", seed=0)
+    result = _entrenar(bundle, epochs=1, hidden_layers=(4,))
+    paquete.exportar(bundle, result.checkpoint_path, tmp_path / "subido.zip", model=result.model)
+    p = Predictor.desde_paquete(tmp_path / "subido.zip")
+    tabla = preguntas_ui.tabla_significados(p)
+    tabla.loc[tabla["dato"] == "petal_length", "qué significa"] = "largo del pétalo en cm"
+    ruta = significados.guardar(p, preguntas_ui._de_tabla(tabla), tmp_path / "biblioteca")
+    assert ruta == tmp_path / "biblioteca" / "subido.zip"
+    otra_vez = Predictor.desde_paquete(ruta)
+    assert significados.actuales(otra_vez)["petal_length"] == "largo del pétalo en cm"
+    llamadas = _qwen(monkeypatch, [_interpreta()])
+    pr.responder("hola", otra_vez)
+    assert '"significado": "largo del pétalo en cm"' in llamadas[0]["user"]
+
+
+def test_modelo_de_la_sesion_guarda_solo_en_memoria(iris, tmp_path):
+    p = Predictor(dict(iris.ficha, entradas=[dict(e) for e in iris.ficha["entradas"]]), iris.model, iris.preprocessor)
+    assert significados.guardar(p, {"petal_width": "ancho"}, tmp_path) is None
+    assert significados.actuales(p)["petal_width"] == "ancho" and not list(tmp_path.iterdir())
 
 
 # ---------------------------------------------------------------------------

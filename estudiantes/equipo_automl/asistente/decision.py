@@ -26,7 +26,7 @@ import pandas as pd
 from asistente.acciones import accion_para, consecuencia, pregunta_negocio, validar
 from asistente.perfil import Hallazgo, detectar_hallazgos, perfil_dataset
 from intake.context_loader import get_context
-from intake.llm_client import ollama_healthy, resolve_provider
+from intake.llm_client import ollama_healthy, opciones_contexto, resolve_provider
 
 MAX_HALLAZGOS_LLM = 15
 MAX_EXPLICACION = 320
@@ -121,7 +121,8 @@ def _llamar_ollama(system: str, user: str, schema: dict[str, Any], max_tokens: i
         "format": schema,
         # Tope de tokens: un modelo pequeño con salida JSON a veces entra en bucle y genera hasta
         # llenar el contexto (minutos). Cortado, el JSON no parsea y se usan las reglas.
-        "options": {"temperature": float(llm.get("temperature") or 0), "num_predict": max_tokens or MAX_TOKENS_RESPUESTA},
+        "options": {"temperature": float(llm.get("temperature") or 0), "num_predict": max_tokens or MAX_TOKENS_RESPUESTA,
+                    **opciones_contexto(system, user, max_tokens or MAX_TOKENS_RESPUESTA)},
     }
     req = urllib.request.Request(
         f"{host}/api/chat", data=json.dumps(body).encode("utf-8"),

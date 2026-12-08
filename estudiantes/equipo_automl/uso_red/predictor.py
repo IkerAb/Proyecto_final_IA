@@ -218,6 +218,7 @@ class Predictor:
         self.model = model
         self.preprocessor = preprocessor
         self._engine = engine
+        self.ruta: Path | None = None  # archivo del que se abrió, si vino de uno
         if (ficha.get("clases") or None) != (list(preprocessor.classes_) if preprocessor.classes_ else None):
             raise ValueError("La ficha no corresponde al modelo: las clases no coinciden.")
         self._entradas = {e["nombre"]: e for e in ficha.get("entradas", [])}
@@ -229,7 +230,9 @@ class Predictor:
     def desde_paquete(cls, ruta: str | Path, device: str | None = None, engine: Any = None) -> "Predictor":
         """Abre un ``.zip`` exportado con :func:`uso_red.paquete.exportar` o un ``.pt`` suelto."""
         ficha, model, blob = paquete.abrir(ruta, device=device, engine=engine)
-        return cls(ficha, model, dm.preprocessor_from_state_dict(blob["preprocessor"]), engine=engine)
+        predictor = cls(ficha, model, dm.preprocessor_from_state_dict(blob["preprocessor"]), engine=engine)
+        predictor.ruta = Path(ruta)
+        return predictor
 
     @classmethod
     def desde_sesion(cls, bundle: dm.DataBundle, model: Any, engine: Any = None, nombre: str | None = None) -> "Predictor":

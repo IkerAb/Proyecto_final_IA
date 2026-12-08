@@ -1,0 +1,74 @@
+{
+  "nota": "Frases reales y lo que Qwen debe sacar de ellas. 'esperado' vacío = la frase no da ningún dato. Para un dataset nuevo, agrega otro bloque en 'datasets'.",
+  "datasets": [
+    {
+      "nombre": "obesidad",
+      "entradas": [
+        {"nombre": "Age", "tipo": "numerica", "min": 14, "max": 61},
+        {"nombre": "Height", "tipo": "numerica", "min": 1.45, "max": 1.98},
+        {"nombre": "Weight", "tipo": "numerica", "min": 39, "max": 173},
+        {"nombre": "FCVC", "tipo": "numerica", "min": 1, "max": 3, "descripcion": "con qué frecuencia come verduras (1 nunca, 2 a veces, 3 siempre)"},
+        {"nombre": "NCP", "tipo": "numerica", "min": 1, "max": 4, "descripcion": "cuántas comidas principales hace al día"},
+        {"nombre": "CH2O", "tipo": "numerica", "min": 1, "max": 3, "descripcion": "litros de agua que toma al día"},
+        {"nombre": "FAF", "tipo": "numerica", "min": 0, "max": 3, "descripcion": "días de actividad física (0 nada, 1 poco, 2 varios días, 3 casi diario)"},
+        {"nombre": "TUE", "tipo": "numerica", "min": 0, "max": 2, "descripcion": "horas al día usando celular, computadora o televisión"},
+        {"nombre": "Gender", "tipo": "categoria", "categorias": ["Female", "Male"]},
+        {"nombre": "family_history_with_overweight", "tipo": "categoria", "categorias": ["no", "yes"]},
+        {"nombre": "FAVC", "tipo": "categoria", "categorias": ["no", "yes"], "descripcion": "come con frecuencia alimentos altos en calorías"},
+        {"nombre": "CAEC", "tipo": "categoria", "categorias": ["Always", "Frequently", "Sometimes", "no"], "descripcion": "come algo entre comidas"},
+        {"nombre": "SMOKE", "tipo": "categoria", "categorias": ["no", "yes"], "descripcion": "fuma"},
+        {"nombre": "SCC", "tipo": "categoria", "categorias": ["no", "yes"], "descripcion": "lleva la cuenta de las calorías que consume"},
+        {"nombre": "CALC", "tipo": "categoria", "categorias": ["Frequently", "Sometimes", "no"], "descripcion": "toma alcohol"},
+        {"nombre": "MTRANS", "tipo": "categoria", "categorias": ["Automobile", "Bike", "Motorbike", "Public_Transportation", "Walking"], "descripcion": "medio de transporte que usa"}
+      ],
+      "casos": [
+        {"mensaje": "Soy mujer de 30 años, mido 160 cm y peso 80 kg", "esperado": {"Gender": "Female", "Age": 30, "Height": 1.6, "Weight": 80}},
+        {"mensaje": "hombre, 25 años, 1.75 de estatura y 110 kilos", "esperado": {"Gender": "Male", "Age": 25, "Height": 1.75, "Weight": 110}},
+        {"mensaje": "tengo veinticinco años, mido uno setenta y peso ochenta kilos", "esperado": {"Age": 25, "Height": 1.7, "Weight": 80}},
+        {"mensaje": "peso 90,5 kg y mido 1,68", "esperado": {"Weight": 90.5, "Height": 1.68}},
+        {"mensaje": "no fumo y camino al trabajo", "esperado": {"SMOKE": "no", "MTRANS": "Walking"}},
+        {"mensaje": "fumo y me muevo en bici", "esperado": {"SMOKE": "yes", "MTRANS": "Bike"}},
+        {"mensaje": "voy en camión a todos lados", "esperado": {"MTRANS": "Public_Transportation"}},
+        {"mensaje": "manejo mi propio coche", "esperado": {"MTRANS": "Automobile"}},
+        {"mensaje": "tomo alcohol a veces", "esperado": {"CALC": "Sometimes"}},
+        {"mensaje": "no tomo nada de alcohol", "esperado": {"CALC": "no"}},
+        {"mensaje": "picoteo entre comidas frecuentemente", "esperado": {"CAEC": "Frequently"}},
+        {"mensaje": "como 3 veces al día", "esperado": {"NCP": 3}},
+        {"mensaje": "tomo 2 litros de agua", "esperado": {"CH2O": 2}},
+        {"mensaje": "casi siempre como verduras", "esperado": {"FCVC": 3}},
+        {"mensaje": "no como comida alta en calorías", "esperado": {"FAVC": "no"}},
+        {"mensaje": "no cuento las calorías", "esperado": {"SCC": "no"}},
+        {"mensaje": "mi familia siempre ha tenido sobrepeso", "esperado": {"family_history_with_overweight": "yes"}},
+        {"mensaje": "uso el celular como 2 horas al día", "esperado": {"TUE": 2}},
+        {"mensaje": "¿y si pesara 70?", "esperado": {"Weight": 70}},
+        {"mensaje": "peso 200 libras", "esperado": {"Weight": 90.718474}},
+        {"mensaje": "no sé mi estatura", "esperado": {}},
+        {"mensaje": "hola, ¿me ayudas?", "esperado": {}},
+        {"mensaje": "¿qué tan confiable es el modelo?", "esperado": {}},
+        {"mensaje": "peso 90,5 kg y mido 1,68, fumo, tomo 2 litros de agua, como 3 veces al día, me muevo en bici", "esperado": {"Weight": 90.5, "Height": 1.68, "SMOKE": "yes", "CH2O": 2, "NCP": 3, "MTRANS": "Bike"}},
+        {"mensaje": "I am a 22 year old female, 1.62 m, 48 kg and I use public transportation", "esperado": {"Age": 22, "Gender": "Female", "Height": 1.62, "Weight": 48, "MTRANS": "Public_Transportation"}}
+      ]
+    },
+    {
+      "nombre": "clientes",
+      "entradas": [
+        {"nombre": "antiguedad_meses", "tipo": "numerica", "min": 0, "max": 72, "entero": true},
+        {"nombre": "cargo_mensual", "tipo": "numerica", "min": 18, "max": 120},
+        {"nombre": "llamadas_soporte", "tipo": "numerica", "min": 0, "max": 10, "entero": true},
+        {"nombre": "contrato", "tipo": "categoria", "categorias": ["month-to-month", "one-year", "two-year"]},
+        {"nombre": "internet", "tipo": "categoria", "categorias": ["DSL", "Fiber optic", "None"]},
+        {"nombre": "pago_automatico", "tipo": "categoria", "categorias": ["no", "yes"]}
+      ],
+      "casos": [
+        {"mensaje": "lleva 5 meses con nosotros y paga 90 al mes", "esperado": {"antiguedad_meses": 5, "cargo_mensual": 90}},
+        {"mensaje": "tiene contrato de dos años", "esperado": {"contrato": "two-year"}},
+        {"mensaje": "paga mes a mes y tiene fibra", "esperado": {"contrato": "month-to-month", "internet": "Fiber optic"}},
+        {"mensaje": "no tiene internet", "esperado": {"internet": "None"}},
+        {"mensaje": "ha llamado a soporte cuatro veces", "esperado": {"llamadas_soporte": 4}},
+        {"mensaje": "no tiene domiciliado el pago", "esperado": {"pago_automatico": "no"}},
+        {"mensaje": "es cliente desde hace dos años y nunca ha llamado", "esperado": {"antiguedad_meses": 24, "llamadas_soporte": 0}},
+        {"mensaje": "¿cómo influye el precio?", "esperado": {}}
+      ]
+    }
+  ]
+}
