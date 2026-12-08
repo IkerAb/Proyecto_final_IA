@@ -15,7 +15,11 @@ import sys
 from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parents[1]
-REPO_ROOT = APP_ROOT.parents[1] if (APP_ROOT.parents[1] / "AGENTS.md").is_file() else APP_ROOT
+REPO_ROOT = (
+    APP_ROOT.parents[1]
+    if len(APP_ROOT.parents) > 1 and (APP_ROOT.parents[1] / "AGENTS.md").is_file()
+    else APP_ROOT
+)
 MIN_DOCSTRING_COVERAGE = 0.90
 
 KNOWN_MODULES = {
