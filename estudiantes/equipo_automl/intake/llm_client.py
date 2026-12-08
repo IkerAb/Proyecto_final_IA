@@ -63,6 +63,23 @@ DECISION_SCHEMA: dict[str, Any] = {
 }
 
 
+CONTEXTO_BASE = 4096  # el de Ollama por defecto
+CONTEXTOS_GRANDES = (8192, 16384)  # el modelo admite más, pero cada salto pide memoria
+CARACTERES_POR_TOKEN = 2.8  # por lo bajo, para JSON en español: mejor sobrar que recortar
+
+
+def opciones_contexto(system: str, user: str, max_tokens: int) -> dict[str, int]:
+    """``num_ctx`` solo cuando el pedido no cabe en el contexto base.
+
+    Ollama recorta sin avisar lo que no cabe, así que un dataset ancho o con documentación larga
+    perdería columnas. Los pedidos chicos no lo mandan: cambiarlo hace que Ollama recargue el modelo.
+    """
+    necesarios = int((len(system) + len(user)) / CARACTERES_POR_TOKEN) + max_tokens + 200
+    if necesarios <= CONTEXTO_BASE:
+        return {}
+    return {"num_ctx": next((n for n in CONTEXTOS_GRANDES if necesarios <= n), CONTEXTOS_GRANDES[-1])}
+
+
 def resolve_provider() -> str:
     ctx = get_context()
     llm = ctx.get("llm") or {}
@@ -237,7 +254,8 @@ def _chat(system: str, user: str, schema: dict[str, Any], max_tokens: int) -> tu
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         "stream": False,
         "format": schema,
-        "options": {"temperature": float(llm.get("temperature") or 0), "num_predict": max_tokens},
+        "options": {"temperature": float(llm.get("temperature") or 0), "num_predict": max_tokens,
+                    **opciones_contexto(system, user, max_tokens)},
     }
     req = urllib.request.Request(
         f"{host}/api/chat",

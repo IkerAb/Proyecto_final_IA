@@ -464,6 +464,7 @@ def construir(
                     directorio=_bib_dir(),
                 )
                 zip_path = Path(entrada["ruta_zip"])
+                predictor.ruta = zip_path
                 nota_bib = f"Red guardada automáticamente en biblioteca (`{zip_path.name}`)."
             except Exception:
                 zip_path = exportar_sesion(bundle, result, eng)

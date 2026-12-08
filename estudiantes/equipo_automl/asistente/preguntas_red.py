@@ -6,8 +6,9 @@ El reparto de trabajo evita que el LLM toque los números de la red:
 1. **Qwen interpreta**: saca de la frase los datos que pide el modelo (con la lista de columnas,
    tipos, opciones y rangos de la ficha) y la intención (predecir, recorrer un dato, preguntar por
    el modelo). La salida está acotada por un JSON Schema: las categorías solo pueden ser las de Train.
-2. **El código comprueba** que cada valor salga de verdad del mensaje (un número que la persona no
-   escribió se descarta) y se los da al ``Predictor`` de ``uso_red``, que valida rangos, rellena lo
+2. **El código comprueba** cada dato contra la cita que Qwen copia del mensaje: la cita tiene que
+   estar en el mensaje y un número tiene que salir de ella (tal cual, en letra o con cambio de
+   unidades, p. ej. 160 cm → 1.60). Lo comprobado se da al ``Predictor`` de ``uso_red``, que valida rangos, rellena lo
    que falte con valores típicos de Train y arma el vector exactamente como en el entrenamiento.
 3. **La red responde**.
 4. **Qwen explica** el resultado en 1 a 3 frases usando solo los números del resultado; si menciona
@@ -32,29 +33,48 @@ from asistente import decision
 from asistente.decision import numeros_permitidos, numeros_verificados
 
 INTENCIONES = ("predecir", "recorrer", "explicar_modelo", "otro")
-MAX_COLUMNAS = 40
+MAX_COLUMNAS = 120  # el contexto de Qwen crece con el tamaño del pedido
 MAX_TURNOS_HISTORIAL = 4
-MAX_TOKENS_INTERPRETAR = 400
+MAX_TOKENS_INTERPRETAR = 1600  # tope; se ajusta al número de columnas
 MAX_TOKENS_EXPLICAR = 220
+
+# Cómo leer un valor según su tipo. Vale para cualquier dataset; de qué habla cada columna lo dice su
+# 'significado' (ver asistente/significados.py).
+GUIA_TIPOS = (
+    "Cómo leer cada tipo de dato:\n"
+    "- número decimal (medidas): se mide en una unidad; dedúcela por el rango_visto y convierte si la persona "
+    "usa otra. Los números pueden venir en letra.\n"
+    "- número entero (conteos): 'cuántos' o 'cuántas veces'; 'nunca' o 'ninguno' es 0.\n"
+    "- número en escala corta (por ejemplo de 1 a 3): las palabras de frecuencia van de menor a mayor: nunca, "
+    "a veces, casi siempre.\n"
+    "- categoría sí/no: afirmar la acción es 'yes' o 'sí'; negarla es 'no'.\n"
+    "- categoría de frecuencia: no < a veces < frecuentemente < siempre.\n"
+    "- categoría de nombres: elige la opción que signifique lo mismo, aunque la persona use un sinónimo o una "
+    "palabra regional.\n"
+    "Un mensaje puede traer muchos datos: revisa cada frase separada por comas y no dejes ninguna."
+)
 
 SISTEMA_INTERPRETAR = (
     "Conviertes el mensaje de una persona en los datos que pide un modelo de predicción. La persona no "
-    "sabe de modelos: habla de su caso con sus palabras, en español, aunque las columnas estén en otro idioma.\n"
-    "Recibes 'datos_que_pide' (nombre de cada columna, tipo, opciones o rango), 'caso_actual' (datos que ya "
-    "dio antes), 'conversacion_previa' y 'mensaje'.\n"
+    "sabe de modelos: habla de su caso con sus palabras, en español, aunque las columnas estén en otro "
+    "idioma o abreviadas.\n"
+    "Recibes 'datos_que_pide' (nombre de cada columna, tipo, opciones o rango y, a veces, su 'significado': "
+    "úsalo para decidir a qué columna va cada dato), 'caso_actual' (datos que ya dio antes), 'conversacion_previa' y 'mensaje'.\n"
     "Devuelve:\n"
     "- intencion: 'predecir' si describe un caso, pide una predicción o cambia un dato del caso ('¿y si…?'); "
     "'recorrer' si pregunta cómo cambia la respuesta según un dato en general ('¿cómo influye la edad?'); "
     "'explicar_modelo' si pregunta qué predice el modelo o qué tan bueno es; 'otro' para lo demás.\n"
-    "- valores: SOLO los datos que la persona dice en ESTE mensaje, con el nombre exacto de la columna y en "
-    "sus unidades; para categorías, la opción de la lista que corresponda. null en todo lo que no diga. "
-    "No copies el caso_actual ni inventes valores típicos.\n"
+    "- datos: una entrada SOLO por cada dato que dice ESTE mensaje. Si el mensaje no habla de una columna, "
+    "NO la incluyas; no copies el caso_actual ni inventes valores típicos.\n"
+    "  cita: las palabras EXACTAS del mensaje de donde sale el dato, copiadas tal cual, lo más cortas posible.\n"
+    "  columna: nombre exacto. valor: en las unidades de la columna (mira rango_visto) y, en categorías, "
+    "la opción de la lista que corresponda.\n"
     "- columna: para 'recorrer', la columna de la que pregunta; si no, null.\n"
-    "Ejemplos (columnas sepal_length, petal_length):\n"
-    "'una flor con sépalo de 5.1 y pétalo de 1.4' → predecir, sepal_length 5.1, petal_length 1.4\n"
-    "'¿y si el pétalo midiera 6?' → predecir, petal_length 6\n"
-    "'¿cómo cambia según el largo del pétalo?' → recorrer, columna petal_length\n"
-    "'¿qué tan confiable es el modelo?' → explicar_modelo"
+    "Cada cita habla de una sola cosa: 'no hago dieta' no dice nada sobre otras columnas.\n"
+    "Ejemplo (columnas Smoker yes/no, Pet yes/no, Height en metros, Sex Female/Male): "
+    "'soy hombre, mido 172 cm y no fumo' → datos: [{cita 'hombre', columna Sex, valor Male}, "
+    "{cita '172 cm', columna Height, valor 1.72}, {cita 'no fumo', columna Smoker, valor no}]\n"
+    + GUIA_TIPOS
 )
 
 SISTEMA_EXPLICAR = (
@@ -123,23 +143,24 @@ def saludo(predictor: Any) -> str:
 
 
 def _esquema_interpretar(entradas: list[dict[str, Any]]) -> dict[str, Any]:
-    props: dict[str, Any] = {}
-    for e in entradas:
-        if e["tipo"] == "numerica":
-            props[e["nombre"]] = {"type": ["number", "null"]}
-        elif e["tipo"] == "categoria":
-            props[e["nombre"]] = {"type": ["string", "null"], "enum": [*e["categorias"], None]}
-        else:
-            props[e["nombre"]] = {"type": ["string", "null"]}
     nombres = [e["nombre"] for e in entradas]
+    dato = {
+        "type": "object",
+        "properties": {
+            "cita": {"type": "string"},
+            "columna": {"type": "string", "enum": nombres},
+            "valor": {"type": ["number", "string"]},
+        },
+        "required": ["cita", "columna", "valor"],
+    }
     return {
         "type": "object",
         "properties": {
             "intencion": {"type": "string", "enum": list(INTENCIONES)},
             "columna": {"type": ["string", "null"], "enum": [*nombres, None]},
-            "valores": {"type": "object", "properties": props, "required": list(props)},
+            "datos": {"type": "array", "items": dato, "maxItems": len(nombres)},
         },
-        "required": ["intencion", "columna", "valores"],
+        "required": ["intencion", "columna", "datos"],
     }
 
 
@@ -147,6 +168,8 @@ def _describir_entradas(entradas: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for e in entradas:
         d: dict[str, Any] = {"nombre": e["nombre"], "tipo": e["tipo"]}
+        if e.get("descripcion"):
+            d["significado"] = e["descripcion"]
         if e["tipo"] == "categoria":
             d["opciones"] = e["categorias"][:30]
         elif e["tipo"] == "numerica" and "min" in e:
@@ -167,8 +190,16 @@ def interpretar_con_qwen(mensaje: str, entradas: list[dict[str, Any]], caso: dic
         "mensaje": mensaje[:1000],
     }, ensure_ascii=False, default=str)
     out, _ = decision._llamar_ollama(SISTEMA_INTERPRETAR, user, _esquema_interpretar(entradas),
-                                     max_tokens=MAX_TOKENS_INTERPRETAR)
-    return out if isinstance(out, dict) else {}
+                                     max_tokens=min(MAX_TOKENS_INTERPRETAR, 200 + 40 * len(entradas)))
+    if not isinstance(out, dict) or not out:
+        return {}
+    valores: dict[str, Any] = {}
+    citas: dict[str, str] = {}
+    for d in out.get("datos") or []:
+        if isinstance(d, dict) and d.get("columna") not in valores:
+            valores[d.get("columna")] = d.get("valor")
+            citas[d.get("columna")] = str(d.get("cita") or "")
+    return {"intencion": out.get("intencion"), "columna": out.get("columna"), "valores": valores, "citas": citas}
 
 
 _RECORRER = re.compile(r"como (cambia|influye|afecta|varia)|segun|depende|influye|afecta")
@@ -204,36 +235,129 @@ def interpretar_con_reglas(mensaje: str, entradas: list[dict[str, Any]]) -> dict
     return {"intencion": "predecir" if valores else "otro", "columna": None, "valores": valores}
 
 
-def _aterrizar(valores: dict[str, Any], mensaje: str, entradas: list[dict[str, Any]]) -> tuple[dict[str, Any], list[str]]:
-    """Deja solo los valores que salen del mensaje: Qwen a veces rellena datos que nadie dijo."""
+_UNIDADES = ("cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince "
+             "dieciseis diecisiete dieciocho diecinueve veinte veintiuno veintidos veintitres veinticuatro "
+             "veinticinco veintiseis veintisiete veintiocho veintinueve").split()
+_PALABRAS = {p: i for i, p in enumerate(_UNIDADES)} | {"un": 1, "una": 1, "veintiun": 21}
+_DECENAS = {p: 10 * i for i, p in enumerate("treinta cuarenta cincuenta sesenta setenta ochenta noventa".split(), 3)}
+_CENTENAS = {"cien": 100, "ciento": 100, "doscientos": 200, "trescientos": 300, "cuatrocientos": 400,
+             "quinientos": 500}
+_LIBRAS = re.compile(r"\b(libras?|lbs?|pounds?)\b")
+_CERO = re.compile(r"\b(nunca|jamas|ningun[oa]?|cero|never|none)\b")
+_ANIOS = re.compile(r"\b(anos?|years?)\b")
+_MESES = re.compile(r"(?<![a-z])(mes|meses|months?)(?![a-z])")
+_NO_SABE = re.compile(r"\bno (se|recuerdo|estoy segur[oa])\b|\b(don t|do not) know\b")
+
+
+def _numeros_de(cita: str) -> list[float]:
+    """Números de la cita en orden, escritos con cifras o en letra («treinta y dos», «uno setenta»)."""
+    fichas = re.findall(r"\d+(?:[.,]\d+)?|[a-z]+", _norm(cita))
+    out: list[float] = []
+    i = 0
+    while i < len(fichas):
+        t = fichas[i]
+        if t[0].isdigit():
+            out.append(float(t.replace(",", ".")))
+            i += 1
+            continue
+        total, hay = 0, False
+        if t in _CENTENAS:
+            total, hay, i = _CENTENAS[t], True, i + 1
+        if i < len(fichas) and fichas[i] in _DECENAS:
+            total, hay, i = total + _DECENAS[fichas[i]], True, i + 1
+            if i + 1 < len(fichas) and fichas[i] == "y" and 0 < _PALABRAS.get(fichas[i + 1], 0) < 10:
+                total, i = total + _PALABRAS[fichas[i + 1]], i + 2
+        elif i < len(fichas) and fichas[i] in _PALABRAS:
+            total, hay, i = total + _PALABRAS[fichas[i]], True, i + 1
+        if hay:
+            out.append(float(total))
+        else:
+            i += 1
+    return out
+
+
+def _numero_respaldado(x: float, cita: str, e: dict[str, Any]) -> bool:
+    """``True`` si ``x`` sale de la cita: tal cual, convirtiendo unidades o por una clave del significado."""
+    numeros = _numeros_de(cita)
+    igual = lambda a: abs(x - a) <= 1e-6  # noqa: E731
+    if any(igual(n) for n in numeros):
+        return True
+    if x == 0 and _CERO.search(_norm(cita)):  # «nunca ha llamado»
+        return True
+    # «dos años» en una columna que va en meses
+    if (_ANIOS.search(_norm(cita)) and _MESES.search(_norm(f"{e.get('nombre', '')} {e.get('descripcion', '')}"))
+            and any(igual(12 * n) for n in numeros)):
+        return True
+    # Claves que explica el significado («1 nunca, 2 a veces, 3 siempre»): «siempre» respalda un 3
+    for codigo, etiqueta in re.findall(r"(\d+)\s*=?\s+([^\d,;()]+)", str(e.get("descripcion") or "")):
+        frase = _norm(etiqueta).strip(" .")
+        if frase and igual(float(codigo)) and re.search(rf"(?<!\w){re.escape(frase)}(?!\w)", _norm(cita)):
+            return True
+    if _LIBRAS.search(_norm(cita)) and any(abs(x - 0.45359237 * n) <= 0.51 for n in numeros):
+        return True
+    if "min" not in e or not e["min"] <= x <= e["max"]:
+        return False
+    # «1 metro 70» / «uno setenta» → 1.70
+    if any(b < 100 and igual(a + b / 100) for a, b in zip(numeros, numeros[1:])):
+        return True
+    # 160 cm → 1.60: solo si lo escrito no cabe en el rango de la columna y lo convertido sí
+    return any(not e["min"] <= n <= e["max"] and igual(n * f) for n in numeros for f in (0.01, 100, 0.001, 1000))
+
+
+def _de_libras(x: float, cita: str, e: dict[str, Any]) -> float:
+    """Qwen a veces copia las libras tal cual en una columna de kilos: si así no cabe y convertido sí."""
+    kilos = round(0.45359237 * x, 2)
+    if _LIBRAS.search(_norm(cita)) and "min" in e and not e["min"] <= x <= e["max"] and e["min"] <= kilos <= e["max"]:
+        return kilos
+    return x
+
+
+def _cita_en(cita: str, mensaje: str) -> bool:
+    """La cita está en el mensaje, en palabras completas, y dice algo más que «sí» o «no»."""
+    c = _norm(cita).strip(" .,;:!?¿¡\"'")
+    if not c or c in {"no", "si", "yes"}:
+        return False
+    return re.search(rf"(?<!\w){re.escape(c)}(?!\w)", _norm(mensaje)) is not None
+
+
+def _aterrizar(valores: dict[str, Any], mensaje: str, entradas: list[dict[str, Any]],
+               citas: dict[str, str] | None = None) -> tuple[dict[str, Any], list[str]]:
+    """Deja solo los valores que salen del mensaje.
+
+    Con ``citas`` (Qwen), cada dato se comprueba contra las palabras que Qwen copió: así valen
+    «mujer» → ``Female`` o «160 cm» → 1.60. Sin ellas (reglas), el valor debe estar escrito tal cual.
+    """
     por_nombre = {e["nombre"]: e for e in entradas}
-    texto = _norm(mensaje)
-    numeros = {float(m.replace(",", ".")) for m in re.findall(r"-?\d+(?:[.,]\d+)?", mensaje)}
     aceptados, descartados = {}, []
     for col, v in (valores or {}).items():
         e = por_nombre.get(col)
         if e is None or v is None or (isinstance(v, str) and not v.strip()):
             continue
+        cita = mensaje if citas is None else citas.get(col, "")
+        if citas is not None and (not _cita_en(cita, mensaje) or _NO_SABE.search(_norm(cita))):
+            descartados.append(col)
+            continue
         if e["tipo"] == "numerica":
             try:
-                x = float(v)
-            except (TypeError, ValueError):
+                x = float(str(v).replace(",", "."))
+            except ValueError:
                 descartados.append(col)
                 continue
-            if any(abs(x - n) <= 1e-6 for n in numeros):
+            if _numero_respaldado(x, cita, e):
+                x = _de_libras(x, cita, e)
                 aceptados[col] = int(x) if x.is_integer() and e.get("entero") else x
             else:
                 descartados.append(col)
         elif e["tipo"] == "categoria":
             cat = str(v)
             fichas = [t for t in _norm(cat).split() if len(t) >= 3] or [_norm(cat)]
-            if cat in e["categorias"] and any(t in texto for t in fichas):
+            if cat in e["categorias"] and (citas is not None or any(t in _norm(mensaje) for t in fichas)):
                 aceptados[col] = cat
             else:
                 descartados.append(col)
         else:
             anio = re.search(r"\d{4}", str(v))
-            if anio and anio.group(0) in mensaje:
+            if anio and anio.group(0) in cita:
                 aceptados[col] = str(v)
             else:
                 descartados.append(col)
@@ -272,11 +396,14 @@ def _explicar(mensaje: str, pred: Any, antes: Any, objetivo: str | None, usar_qw
     return texto, {"provider": "ollama", "model": model}, False
 
 
-def _pie(pred: Any, caso: dict[str, Any]) -> str:
+def _pie(pred: Any, caso: dict[str, Any], entendido: dict[str, str] | None = None) -> str:
     supuestos = [a.columna for a in pred.avisos if a.tipo == "faltante"]
     otros = [a.mensaje for a in pred.avisos if a.tipo != "faltante"]
     lineas = []
     dados = ", ".join(f"{k} = {_fmt(v)}" for k, v in caso.items())
+    if entendido:
+        pares = "; ".join(f"«{cita}» → {col} = {_fmt(caso[col])}" for col, cita in entendido.items())
+        lineas.append(f"_Esto entendí de tu mensaje (corrígeme si algo no cuadra): {pares}._")
     if dados:
         lineas.append(f"_Datos del caso: {dados}._")
     if supuestos:
@@ -310,7 +437,8 @@ def responder(mensaje: str, predictor: Any, caso: dict[str, Any] | None = None,
             meta = {"provider": "reglas", "error": type(exc).__name__}
     if not interp:
         interp = interpretar_con_reglas(mensaje, entradas)
-    valores, descartados = _aterrizar(interp.get("valores") or {}, mensaje, entradas)
+    citas = interp.get("citas")  # solo las trae Qwen
+    valores, descartados = _aterrizar(interp.get("valores") or {}, mensaje, entradas, citas)
     if descartados:
         meta["valores_descartados"] = descartados
     intencion = interp.get("intencion") if interp.get("intencion") in INTENCIONES else "predecir"
@@ -345,10 +473,15 @@ def responder(mensaje: str, predictor: Any, caso: dict[str, Any] | None = None,
     antes = predictor.predecir(caso) if caso and valores else None
     caso = {**caso, **valores}
     pred = predictor.predecir(caso)
-    texto, meta_exp, es_fija = _explicar(mensaje, pred, antes, esquema.get("objetivo"), usar_qwen and meta["provider"] == "ollama")
+    # Sin datos nuevos no hay nada que explicar: se repite la frase fija y se dice por qué.
+    texto, meta_exp, es_fija = _explicar(mensaje, pred, antes, esquema.get("objetivo"),
+                                         bool(valores) and usar_qwen and meta["provider"] == "ollama")
     meta.update({k: v for k, v in meta_exp.items() if k != "provider"})
+    if not valores:
+        texto = f"No saqué ningún dato nuevo de tu mensaje, así que el caso sigue igual. {texto}"
     if antes is not None and es_fija:
         previo = antes.clase if antes.tarea == "classification" else _fmt(antes.valor)
         texto += f"\n\n_Antes del cambio decía: {previo}._"
-    pie = _pie(pred, caso)
+    entendido = {col: citas[col] for col in valores} if citas else None
+    pie = _pie(pred, caso, entendido)
     return {"respuesta": texto + (f"\n\n{pie}" if pie else ""), "caso": caso, "intencion": intencion, "llm": meta}

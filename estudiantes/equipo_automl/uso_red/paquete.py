@@ -223,6 +223,18 @@ def construir_ficha(
     return _limpiar(ficha)
 
 
+def reemplazar_ficha(path: str | Path, ficha: dict[str, Any]) -> None:
+    """Reescribe la ficha de un ``.zip`` ya exportado sin tocar los pesos."""
+    path = Path(path)
+    nuevo = path.with_suffix(".zip.tmp")
+    with zipfile.ZipFile(path) as origen, zipfile.ZipFile(nuevo, "w", zipfile.ZIP_DEFLATED) as destino:
+        for nombre in origen.namelist():
+            if nombre != NOMBRE_FICHA:
+                destino.writestr(nombre, origen.read(nombre))
+        destino.writestr(NOMBRE_FICHA, json.dumps(_limpiar(ficha), ensure_ascii=False, indent=2))
+    nuevo.replace(path)
+
+
 def ficha_desde_checkpoint(blob: dict[str, Any]) -> dict[str, Any]:
     """Ficha reducida para un ``.pt`` suelto: sin objetivo, sin rangos de Train y sin métricas."""
     pre = dm.preprocessor_from_state_dict(blob["preprocessor"])
