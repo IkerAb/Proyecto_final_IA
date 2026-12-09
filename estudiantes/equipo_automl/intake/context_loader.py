@@ -31,6 +31,7 @@ _ALLOWED_TOP = frozenset(
 
 
 def load_context(path: Path | None = None) -> dict[str, Any]:
+    """Carga y valida el archivo ``context.json`` con parámetros y reglas de intake."""
     target = Path(path) if path else CONTEXT_PATH
     raw = json.loads(target.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
@@ -43,4 +44,5 @@ def load_context(path: Path | None = None) -> dict[str, Any]:
 
 @lru_cache(maxsize=1)
 def get_context() -> dict[str, Any]:
+    """Devuelve la configuración cacheada de ``intake/context.json``."""
     return load_context()

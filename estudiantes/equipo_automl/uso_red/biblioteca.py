@@ -87,11 +87,16 @@ def _entrada_desde_ficha(
 ) -> dict[str, Any]:
     mt = ficha.get("metricas_test") or {}
     principal = mt.get("principal") or []
-    metrica_txt = (
-        f"{principal[0]} = {_fmt(principal[1])}"
-        if isinstance(principal, (list, tuple)) and len(principal) == 2 and principal[1] is not None
-        else "sin evaluar"
-    )
+    if isinstance(principal, (list, tuple)) and len(principal) == 2 and principal[1] is not None:
+        m_name = str(principal[0])
+        m_val = (
+            f"{float(principal[1]) * 100:.1f}%"
+            if m_name.lower() in ("accuracy", "top3_accuracy")
+            else _fmt(principal[1])
+        )
+        metrica_txt = f"{m_name} = {m_val}"
+    else:
+        metrica_txt = "sin evaluar"
     creado = str(ficha.get("creado") or datetime.now().isoformat(timespec="seconds"))
     return {
         "id": entry_id or Path(archivo).stem,
@@ -115,6 +120,7 @@ def guardar_modelo(
     origen: str = "manual",
     directorio: str | Path | None = None,
     nombre: str | None = None,
+    ficha: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Exporta ``bundle + result`` a un ``.zip`` persistente y lo registra en ``catalogo.json``."""
     root = _dir(directorio)
@@ -133,9 +139,10 @@ def guardar_modelo(
         model=result.model,
         engine=engine,
         nombre=nombre,
+        ficha=ficha,
     )
-    ficha = _leer_ficha_zip(destino) or {}
-    entrada = _entrada_desde_ficha(ficha, archivo, origen=origen, entry_id=f"{stamp}_{uid}")
+    ficha_res = ficha if ficha is not None else (_leer_ficha_zip(destino) or {})
+    entrada = _entrada_desde_ficha(ficha_res, archivo, origen=origen, entry_id=f"{stamp}_{uid}")
 
     catalogo = [e for e in _leer_catalogo(root) if (root / str(e.get("archivo") or "")).is_file()]
     catalogo.insert(0, entrada)

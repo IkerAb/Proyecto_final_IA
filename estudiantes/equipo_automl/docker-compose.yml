@@ -4,6 +4,12 @@ services:
     image: automl-harness:latest
     ports:
       - "7860:7860"
+    environment:
+      INTAKE_LLM_PROVIDER: "${INTAKE_LLM_PROVIDER:-ollama}"
+      OLLAMA_HOST: "${OLLAMA_HOST:-http://host.docker.internal:11434}"
+      INTAKE_LLM_MODEL: "${INTAKE_LLM_MODEL:-qwen2.5:7b}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./checkpoints:/app/checkpoints
       - ./resultados:/app/resultados

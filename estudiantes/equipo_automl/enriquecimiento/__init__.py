@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from enriquecimiento.catalogos import (
+    agregar_covariables_pais,
     buscar_datasets_web,
+    buscar_worldbank,
+    consulta_pide_pais,
     descargar_dataset_web,
     expandir_consulta_en,
     parse_arff,
@@ -31,8 +34,11 @@ __all__ = [
     "PropuestaVariable",
     "ReporteColumna",
     "ResultadoEnriquecimiento",
+    "agregar_covariables_pais",
     "buscar_datasets_web",
     "buscar_tablas_web",
+    "buscar_worldbank",
+    "consulta_pide_pais",
     "descargar_dataset_web",
     "diagnosticar_enriquecimiento",
     "ejecutar_enriquecimiento",

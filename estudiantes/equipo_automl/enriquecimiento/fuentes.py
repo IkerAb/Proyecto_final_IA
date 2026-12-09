@@ -17,11 +17,12 @@ import json
 import re
 import socket
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable
@@ -71,6 +72,8 @@ class FuenteBloqueadaError(FuenteError):
 
 @dataclass
 class DocumentoWeb:
+    """Representación normalizada de una página web o tabla pública descargada."""
+
     url: str
     titulo: str
     texto: str
@@ -81,6 +84,7 @@ class DocumentoWeb:
     desde_cache: bool = False
 
     def to_cache_dict(self) -> dict[str, Any]:
+        """Serializa el documento web y sus tablas para persistencia en disco."""
         return {
             "url": self.url,
             "titulo": self.titulo,
@@ -93,6 +97,7 @@ class DocumentoWeb:
 
     @classmethod
     def from_cache_dict(cls, data: dict[str, Any]) -> "DocumentoWeb":
+        """Reconstruye un ``DocumentoWeb`` desde el caché JSON."""
         tablas = []
         for t in data.get("tablas") or []:
             df_t = pd.DataFrame(t.get("rows") or [])
@@ -179,32 +184,54 @@ class CacheDisco:
         self.ttl_seconds = int(ttl_seconds)
         self.hits = 0
         self.misses = 0
+        self._lock = threading.Lock()
 
     def _path(self, namespace: str, key: str) -> Path:
         digest = hashlib.sha256(f"{namespace}::{key}".encode("utf-8")).hexdigest()
         return self.root / f"{namespace}_{digest}.json"
 
+    def _bump_miss(self) -> None:
+        with self._lock:
+            self.misses += 1
+
+    def _bump_hit(self) -> None:
+        with self._lock:
+            self.hits += 1
+
     def get(self, namespace: str, key: str) -> Any | None:
+        """Recupera un valor vigente del caché o registra un fallo (miss)."""
         p = self._path(namespace, key)
         if not p.exists():
-            self.misses += 1
+            self._bump_miss()
             return None
         try:
             blob = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            self.misses += 1
+            self._bump_miss()
             return None
         ts = float(blob.get("ts") or 0)
         if self.ttl_seconds > 0 and (time.time() - ts) > self.ttl_seconds:
-            self.misses += 1
+            self._bump_miss()
             return None
-        self.hits += 1
+        self._bump_hit()
         return blob.get("payload")
 
     def set(self, namespace: str, key: str, payload: Any) -> None:
+        """Almacena un valor en caché de forma atómica y segura entre hilos."""
         self.root.mkdir(parents=True, exist_ok=True)
         p = self._path(namespace, key)
-        p.write_text(json.dumps({"ts": time.time(), "payload": payload}, ensure_ascii=False), encoding="utf-8")
+        raw = json.dumps({"ts": time.time(), "payload": payload}, ensure_ascii=False)
+        tmp = p.with_name(f"{p.name}.{threading.get_ident()}.tmp")
+        with self._lock:
+            try:
+                tmp.write_text(raw, encoding="utf-8")
+                tmp.replace(p)
+            except OSError:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                p.write_text(raw, encoding="utf-8")
 
 
 class _HTMLTableAndTextParser(HTMLParser):

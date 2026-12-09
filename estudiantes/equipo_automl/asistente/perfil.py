@@ -52,6 +52,8 @@ ESCALAS: tuple[tuple[str, ...], ...] = (
 
 @dataclass
 class Hallazgo:
+    """Anomalía técnica o pregunta de negocio detectada sobre una columna del dataset."""
+
     id: str
     tipo: str
     clase: Clase
@@ -62,6 +64,7 @@ class Hallazgo:
     por_defecto: str | None = None  # lo que se hace si el LLM no responde o responde mal
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa el hallazgo a un diccionario."""
         return asdict(self)
 
 
@@ -92,6 +95,7 @@ def _ejemplos(s: pd.Series, k: int = 3) -> list[str]:
 
 
 def perfil_columna(name: str, s: pd.Series) -> dict[str, Any]:
+    """Calcula estadísticas compactas (nulos, cardinalidad, tipo y rango) de una columna."""
     n = len(s)
     nulls = int(s.isna().sum())
     num, invalidos = _numeric_view(s)

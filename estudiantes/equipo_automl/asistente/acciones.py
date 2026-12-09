@@ -31,32 +31,41 @@ PERCENTIL_ALTO = (95.0, 100.0)
 
 @dataclass
 class Accion:
+    """Operación tabular reversible propuesta por el asistente de datos."""
+
     op: str
     args: dict[str, Any]
     origen: str  # id del hallazgo que la motivó
     motivo: str = ""  # explicación en lenguaje llano (del LLM si pasó la verificación)
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa la acción a un diccionario JSON-compatible."""
         return asdict(self)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "Accion":
+        """Reconstruye una instancia de Accion desde un diccionario serializado."""
         return cls(op=str(raw["op"]), args=dict(raw.get("args") or {}), origen=str(raw.get("origen", "")),
                    motivo=str(raw.get("motivo", "")))
 
 
 @dataclass
 class Receta:
+    """Conjunto ordenado de acciones de limpieza confirmadas para un dataset."""
+
     acciones: list[Accion] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa la receta completa a diccionario."""
         return {"acciones": [a.to_dict() for a in self.acciones]}
 
     def to_json(self) -> str:
+        """Devuelve la receta serializada como JSON legible."""
         return json.dumps(self.to_dict(), ensure_ascii=False, indent=2)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any] | None) -> "Receta":
+        """Reconstruye una Receta desde un diccionario opcional."""
         return cls([Accion.from_dict(a) for a in (raw or {}).get("acciones", [])])
 
 

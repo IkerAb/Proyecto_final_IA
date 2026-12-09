@@ -41,6 +41,8 @@ EDIT_CATALOG: frozenset[str] = frozenset(
 
 @dataclass
 class ProposedEdit:
+    """Edición estructurada sugerida por intake antes de convertir el archivo."""
+
     id: str
     op: str
     args: dict[str, Any] = field(default_factory=dict)
@@ -48,10 +50,12 @@ class ProposedEdit:
     requires_confirm: bool = True
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa la edición propuesta a diccionario."""
         return asdict(self)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "ProposedEdit":
+        """Valida ``op`` contra ``EDIT_CATALOG`` y construye un ``ProposedEdit``."""
         op = str(raw.get("op", ""))
         if op not in EDIT_CATALOG:
             raise ValueError(f"op fuera del catálogo: {op}")
@@ -66,16 +70,20 @@ class ProposedEdit:
 
 @dataclass
 class Question:
+    """Pregunta interactiva formulada por intake al usuario cuando requiere confirmación."""
+
     id: str
     prompt: str
     choices: list[str] = field(default_factory=list)
     required: bool = True
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa la pregunta a diccionario."""
         return asdict(self)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "Question":
+        """Reconstruye una pregunta desde un diccionario serializado."""
         return cls(
             id=str(raw["id"]),
             prompt=str(raw.get("prompt") or raw["id"]),
@@ -86,6 +94,8 @@ class Question:
 
 @dataclass
 class IntakeResult:
+    """Resultado completo del pipeline de validación y traducción de entrada (intake)."""
+
     status: Status
     family: str = "unknown"
     source_name: str = ""
@@ -104,6 +114,7 @@ class IntakeResult:
     suggested_exclude: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa el resultado de intake completo a diccionario."""
         return {
             "status": self.status,
             "family": self.family,
@@ -125,6 +136,7 @@ class IntakeResult:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "IntakeResult":
+        """Reconstruye un ``IntakeResult`` desde un diccionario."""
         return cls(
             status=raw["status"],
             family=str(raw.get("family") or "unknown"),
@@ -145,6 +157,7 @@ class IntakeResult:
         )
 
     def resolved_path(self) -> Path | None:
+        """Devuelve la ruta lista para preparar datos (original o traducida)."""
         if self.status == "passthrough" and self.source_path:
             return Path(self.source_path)
         if self.status == "translated" and self.output_path:

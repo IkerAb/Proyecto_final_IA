@@ -50,11 +50,14 @@ _VACIOS = {t.lower() for t in dm.NA_TOKENS}
 
 @dataclass
 class Aviso:
+    """Advertencia generada al transformar o inferir una fila fuera de rango o sin columnas."""
+
     tipo: str
     mensaje: str
     columna: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa el aviso a diccionario."""
         return asdict(self)
 
 
@@ -82,6 +85,7 @@ class Prediccion:
     avisos: list[Aviso] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa la predicción completa incluyendo probabilidades o rango probable."""
         out = asdict(self)
         out["rango"] = list(self.rango) if self.rango else None
         return out
@@ -124,6 +128,7 @@ class Comparacion:
         return float((self.despues.probabilidades or {}).get(clase, 0.0) - (self.antes.probabilidades or {}).get(clase, 0.0))
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa la comparación contrafactual antes/después a diccionario."""
         return {
             "columna": self.columna, "valor_antes": self.valor_antes, "valor_despues": self.valor_despues,
             "antes": self.antes.to_dict(), "despues": self.despues.to_dict(), "cambio": self.cambio,
@@ -131,6 +136,7 @@ class Comparacion:
         }
 
     def resumen(self) -> str:
+        """Describe en español el efecto de cambiar la columna sobre la predicción."""
         a, b = _texto_valor(self.valor_antes), _texto_valor(self.valor_despues)
         inicio = f"Si «{self.columna}» pasa de {a} a {b}"
         if self.antes.tarea == "classification":
@@ -244,18 +250,22 @@ class Predictor:
 
     @property
     def tipo(self) -> str:
+        """Tipo de datos del modelo (``tabular`` o ``image``)."""
         return self.ficha["tipo"]
 
     @property
     def tarea(self) -> str:
+        """Tarea del modelo (``classification`` o ``regression``)."""
         return self.ficha["tarea"]
 
     @property
     def objetivo(self) -> str | None:
+        """Nombre de la columna o variable objetivo que predice el modelo."""
         return self.ficha.get("objetivo")
 
     @property
     def clases(self) -> list[str] | None:
+        """Lista ordenada de clases en clasificación, o ``None`` en regresión."""
         return self.ficha.get("clases")
 
     def esquema(self) -> dict[str, Any]:
@@ -414,6 +424,139 @@ class Predictor:
         if error is not None and v.max() - v.min() < error:
             texto += f" Toda esa variación es menor que el error típico (±{_fmt(error)}): este dato apenas mueve la predicción."
         return texto
+
+    def comparar_grupos(self, columna: str, clases: Sequence[str] | None = None) -> dict[str, Any]:
+        """Compara grupos de ``columna`` usando el resumen de Train y el efecto medio en la red (PDP)."""
+        if self.tipo != "tabular":
+            raise ValueError("La comparación por grupos solo aplica a modelos tabulares.")
+        nombre = self._columna(columna)
+        objetivo_clases = [c for c in (clases or []) if c in (self.clases or [])]
+        if self.tarea == "classification" and not objetivo_clases and self.clases:
+            objetivo_clases = [self.clases[-1]]
+
+        resumen_cols = (self.ficha.get("resumen_train") or {}).get("columnas") or {}
+        res_col = resumen_cols.get(nombre)
+        datos_rows: list[dict[str, Any]] | None = None
+        n_total = 0
+        if isinstance(res_col, dict):
+            datos_rows = []
+            for grupo, info in res_col.items():
+                n = int(info.get("n") or 0)
+                n_total += n
+                dist = info.get("dist") or {}
+                tasa = sum(float(dist.get(c, 0.0)) for c in objetivo_clases) if self.tarea == "classification" else None
+                datos_rows.append(
+                    {
+                        "grupo": str(grupo),
+                        "n": n,
+                        "tasa": round(tasa, 4) if tasa is not None else None,
+                        "media": info.get("media"),
+                        "mediana": info.get("mediana"),
+                    }
+                )
+        elif isinstance(res_col, list):
+            datos_rows = []
+            for b in res_col:
+                n = int(b.get("n") or 0)
+                n_total += n
+                dist = b.get("dist") or {}
+                tasa = sum(float(dist.get(c, 0.0)) for c in objetivo_clases) if self.tarea == "classification" else None
+                datos_rows.append(
+                    {
+                        "grupo": f"{_fmt(b.get('desde'))}–{_fmt(b.get('hasta'))}",
+                        "desde": b.get("desde"),
+                        "hasta": b.get("hasta"),
+                        "n": n,
+                        "tasa": round(tasa, 4) if tasa is not None else None,
+                        "media": b.get("media"),
+                        "mediana": b.get("mediana"),
+                    }
+                )
+        if datos_rows is not None:
+            key_sort = "tasa" if self.tarea == "classification" else "media"
+            datos_rows.sort(key=lambda r: float(r.get(key_sort) or 0.0), reverse=True)
+
+        efecto_cols = (self.ficha.get("efecto_modelo") or {}).get("columnas") or {}
+        efecto_col = efecto_cols.get(nombre)
+        modelo_rows: list[dict[str, Any]] = []
+        if isinstance(efecto_col, list) and efecto_col:
+            fuente_modelo = "pdp"
+            for entry in efecto_col:
+                val = entry.get("valor")
+                lbl = _fmt(val) if isinstance(val, (int, float, np.integer, np.floating)) and not isinstance(val, bool) else str(val)
+                dist = entry.get("dist") or {}
+                tasa = sum(float(dist.get(c, 0.0)) for c in objetivo_clases) if self.tarea == "classification" else None
+                modelo_rows.append(
+                    {
+                        "grupo": lbl,
+                        "tasa": round(tasa, 4) if tasa is not None else None,
+                        "media": entry.get("media"),
+                    }
+                )
+        else:
+            fuente_modelo = "fila_tipica"
+            tabla = self.barrido(self.ejemplo(), nombre, puntos=8)
+            for _, row in tabla.iterrows():
+                val = row["valor"]
+                lbl = _fmt(val) if isinstance(val, (int, float, np.integer, np.floating)) and not isinstance(val, bool) else str(val)
+                if self.tarea == "classification":
+                    tasa = sum(float(row.get(c, 0.0)) for c in objetivo_clases)
+                    modelo_rows.append({"grupo": lbl, "tasa": round(tasa, 4), "media": None})
+                else:
+                    modelo_rows.append({"grupo": lbl, "tasa": None, "media": round(float(row["prediccion"]), 4)})
+
+        key_sort = "tasa" if self.tarea == "classification" else "media"
+        modelo_rows.sort(key=lambda r: float(r.get(key_sort) or 0.0), reverse=True)
+        return {
+            "columna": nombre,
+            "clases": objetivo_clases,
+            "tarea": self.tarea,
+            "objetivo": self.objetivo,
+            "n_total": n_total,
+            "datos": datos_rows,
+            "modelo": modelo_rows,
+            "fuente_modelo": fuente_modelo,
+        }
+
+    def resumir_comparacion(self, res: dict[str, Any], clases: Sequence[str] | None = None) -> str:
+        """Formatea la comparación en español claro separando datos de Train vs predicción de la red."""
+        col = res["columna"]
+        objetivo_clases = list(clases or res.get("clases") or [])
+        etiqueta_obj = ", ".join(objetivo_clases) if self.tarea == "classification" and objetivo_clases else (
+            self.objetivo or "el objetivo"
+        )
+        lineas: list[str] = []
+
+        if res.get("datos"):
+            lineas.append(f"**En los datos de entrenamiento ({res['n_total']} casos)** para «{col}» ({etiqueta_obj}):")
+            for r in res["datos"]:
+                if self.tarea == "classification" and r.get("tasa") is not None:
+                    lineas.append(f"- **{r['grupo']}**: **{r['tasa']:.1%}** ({r['n']} casos)")
+                elif r.get("media") is not None:
+                    lineas.append(f"- **{r['grupo']}**: media **{_fmt(r['media'])}** ({r['n']} casos)")
+        else:
+            lineas.append(
+                "**En los datos de entrenamiento:** este modelo se exportó antes de guardar el resumen de Train; "
+                "vuelve a entrenar o exportar para ver las cifras reales."
+            )
+
+        if res.get("modelo"):
+            cabecera_mod = (
+                f"**Lo que aprendió la red** (promedio de sus predicciones variando solo «{col}»):"
+                if res.get("fuente_modelo") == "pdp"
+                else f"**Lo que predice la red** sobre un caso típico variando «{col}» (paquete sin PDP completo):"
+            )
+            lineas.append("")
+            lineas.append(cabecera_mod)
+            for m in res["modelo"]:
+                if self.tarea == "classification" and m.get("tasa") is not None:
+                    lineas.append(f"- **{m['grupo']}**: **{m['tasa']:.1%}** de probabilidad media")
+                elif m.get("media") is not None:
+                    lineas.append(f"- **{m['grupo']}**: **{_fmt(m['media'])}**")
+
+        lineas.append("")
+        lineas.append("_Nota: esto muestra patrones aprendidos con las columnas de Train; no prueba causalidad en la realidad._")
+        return "\n".join(lineas)
 
     def _columna(self, columna: str) -> str:
         nombre = self._buscar(columna)

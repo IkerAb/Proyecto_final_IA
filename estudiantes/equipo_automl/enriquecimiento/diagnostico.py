@@ -19,7 +19,6 @@ import unicodedata
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal, Sequence
 
-import numpy as np
 import pandas as pd
 
 import data_manager as dm
@@ -304,6 +303,8 @@ def slug_columna(nombre: str) -> str:
 
 @dataclass
 class PropuestaVariable:
+    """Propuesta de variable externa para enriquecer el dataset por llave."""
+
     nombre_columna: str
     descripcion: str
     columna_llave: str | None
@@ -318,10 +319,12 @@ class PropuestaVariable:
     palabras_clave_busqueda: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa la propuesta a diccionario."""
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "PropuestaVariable":
+        """Valida y construye una ``PropuestaVariable`` desde JSON."""
         tipo_dato = data.get("tipo_dato")
         if tipo_dato not in ("numerica", "categorica"):
             tipo_dato = "numerica"
@@ -349,6 +352,8 @@ class PropuestaVariable:
 
 @dataclass
 class PlanEnriquecimiento:
+    """Plan completo de diagnóstico y variables propuestas para enriquecer un CSV."""
+
     modo: ModoEnriquecimiento
     necesita_enriquecimiento: bool
     resumen: str
@@ -360,6 +365,7 @@ class PlanEnriquecimiento:
     llm: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa el plan completo a diccionario."""
         return {
             "modo": self.modo,
             "necesita_enriquecimiento": self.necesita_enriquecimiento,
@@ -374,6 +380,7 @@ class PlanEnriquecimiento:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "PlanEnriquecimiento":
+        """Reconstruye un ``PlanEnriquecimiento`` desde JSON."""
         modo = data.get("modo") if data.get("modo") in ("suficiente", "mejorar_train", "responder_pregunta") else "suficiente"
         return cls(
             modo=modo,
