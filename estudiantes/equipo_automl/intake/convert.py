@@ -235,10 +235,10 @@ def convert_native_csv(
     return _write_csv(df, dest_dir / f"{Path(path).stem}.csv"), log
 
 
-def text_source(path: Path, family: Family) -> tuple[str, str | None, str | None]:
+def text_source(path: Path, family: Family, *, sheet: str | None = None) -> tuple[str, str | None, str | None]:
     """``(texto, documentacion, miembro)`` de un archivo de texto o de un ZIP con una tabla."""
     if family == "zip_tabular":
-        found = lectura.tabla_en_zip(path)
+        found = lectura.tabla_en_zip(path, miembro=sheet)
         if not found:
             raise ValueError("El ZIP no trae una tabla de texto.")
         miembro, desc = found
