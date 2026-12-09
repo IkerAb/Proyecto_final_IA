@@ -31,11 +31,14 @@ SEPARADORES = {",": ",", ";": ";", "tab": "\t", "|": "|"}
 MAX_SALTAR = 30
 MAX_BYTES_MUESTRA = 65536
 MAX_LINEAS_MUESTRA = 40
+MAX_NESTED_ZIP_BYTES = 25 * 1024 * 1024
 
 # Archivos de un ZIP que describen los datos en vez de contenerlos.
 _DESCRIPCION_SUFIJOS = {".names", ".md", ".rst"}
 _DESCRIPCION_NOMBRES = re.compile(r"^(readme|leeme|description|descripcion|info|notes|notas|names)$", re.I)
 _DATOS_SUFIJOS = {".csv", ".data", ".dat", ".txt", ".tsv", ".prn", ".tab", ""}
+_DATOS_ESTRUCTURADOS = {".csv", ".data", ".dat", ".tsv", ".prn", ".tab"}
+_PROSA_ATRIBUTOS = re.compile(r"^\s*(#\s*attributes?\b|1[\.\)\s]+[A-Za-z_][\w\-]*\s*[-:])", re.I | re.M)
 _RUIDO_ZIP = re.compile(r"(^|/)(__MACOSX|\.)|(^|/)index$", re.I)
 _MARKDOWN_SEP = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 _ENUMERADO = re.compile(r"^\s*(\d{1,3})\.\s+([A-Za-z_][\w\- ]*?)\s*(?::|\t|\s{2,}|$)")
@@ -120,28 +123,114 @@ def muestra_numerada(texto: str, n: int = MAX_LINEAS_MUESTRA) -> str:
 # ---------------------------------------------------------------------------
 
 
-def tabla_en_zip(path: Path) -> tuple[str, str | None] | None:
-    """``(miembro_datos, miembro_descripcion)`` si el ZIP trae una tabla de texto; si no, ``None``."""
+def _entradas_zip(path: Path) -> list[tuple[str, int]]:
+    """Lista ``(clave_miembro, tamano)`` ignorando ruido y abriendo hasta 1 nivel de ``.zip`` anidado."""
+    out: list[tuple[str, int]] = []
     try:
         with zipfile.ZipFile(path) as zf:
-            infos = [i for i in zf.infolist() if not i.is_dir() and not _RUIDO_ZIP.search(i.filename)]
+            for info in zf.infolist():
+                if info.is_dir() or _RUIDO_ZIP.search(info.filename):
+                    continue
+                if Path(info.filename).suffix.lower() == ".zip" and 0 < info.file_size <= MAX_NESTED_ZIP_BYTES:
+                    try:
+                        with zipfile.ZipFile(io.BytesIO(zf.read(info.filename))) as inner_zf:
+                            for sub in inner_zf.infolist():
+                                if sub.is_dir() or _RUIDO_ZIP.search(sub.filename):
+                                    continue
+                                out.append((f"{info.filename}::{sub.filename}", sub.file_size))
+                        continue
+                    except zipfile.BadZipFile:
+                        pass
+                out.append((info.filename, info.file_size))
     except zipfile.BadZipFile:
+        return []
+    return out
+
+
+def _nombre_interno(clave: str) -> str:
+    return clave.split("::", 1)[-1]
+
+
+def tablas_en_zip(path: Path) -> list[tuple[str, str | None]]:
+    """Lista ``(miembro_datos, miembro_descripcion)`` de tablas legibles en un ZIP o ZIP anidado."""
+    entradas = _entradas_zip(Path(path))
+    if not entradas:
+        return []
+    descripciones: list[tuple[str, int]] = [
+        (k, sz) for k, sz in entradas if _es_descripcion(_nombre_interno(k))
+    ]
+    desc_keys = {k for k, _ in descripciones}
+    candidatos = [
+        (k, sz)
+        for k, sz in entradas
+        if k not in desc_keys and Path(_nombre_interno(k)).suffix.lower() in _DATOS_SUFIJOS
+    ]
+    if not candidatos:
+        return []
+    candidatos.sort(key=lambda item: -item[1])
+    hay_estructurados = any(Path(_nombre_interno(k)).suffix.lower() in _DATOS_ESTRUCTURADOS for k, _ in candidatos)
+
+    validos: list[tuple[str, int]] = []
+    for k, sz in candidatos:
+        texto = leer_miembro(path, k)
+        if texto is None:
+            continue
+        suf = Path(_nombre_interno(k)).suffix.lower()
+        if hay_estructurados and suf == ".txt" and _PROSA_ATRIBUTOS.search(texto[:4000]):
+            descripciones.append((k, sz))
+            continue
+        muestra = "\n".join(texto.splitlines()[:120])
+        try:
+            leer(muestra, receta_heuristica(muestra), limite=25)
+            validos.append((k, sz))
+        except ValueError:
+            if suf == ".txt":
+                descripciones.append((k, sz))
+
+    if not validos:
+        return []
+
+    resultado: list[tuple[str, str | None]] = []
+    for k, _ in validos:
+        stem = Path(_nombre_interno(k)).stem.lower()
+        prefix = stem.split("-", 1)[0]
+        ordenadas = sorted(
+            descripciones,
+            key=lambda d: (
+                Path(_nombre_interno(d[0])).stem.lower() not in {stem, prefix},
+                -d[1],
+            ),
+        )
+        resultado.append((k, ordenadas[0][0] if ordenadas else None))
+    return resultado
+
+
+def tabla_en_zip(path: Path, miembro: str | None = None) -> tuple[str, str | None] | None:
+    """``(miembro_datos, miembro_descripcion)`` principal (o el ``miembro`` elegido) si el ZIP trae tablas."""
+    tablas = tablas_en_zip(path)
+    if not tablas:
         return None
-    descripciones = [i for i in infos if _es_descripcion(i.filename)]
-    datos = [i for i in infos if i not in descripciones and Path(i.filename).suffix.lower() in _DATOS_SUFIJOS]
-    if not datos:
-        return None
-    principal = max(datos, key=lambda i: i.file_size)
-    stem = Path(principal.filename).stem.lower()
-    # La descripción que comparte nombre con los datos (zoo.data ↔ zoo.names) gana.
-    descripciones.sort(key=lambda i: (Path(i.filename).stem.lower() != stem, -i.file_size))
-    return principal.filename, (descripciones[0].filename if descripciones else None)
+    if miembro:
+        for m, desc in tablas:
+            if m == miembro:
+                return m, desc
+    return tablas[0]
 
 
 def leer_miembro(path: Path, miembro: str) -> str | None:
-    """Lee y decodifica un archivo de texto contenido dentro de un ``.zip``."""
-    with zipfile.ZipFile(path) as zf:
-        return decodificar(zf.read(miembro))
+    """Lee y decodifica un archivo de texto contenido dentro de un ``.zip`` (o ``outer.zip::inner``)."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            if "::" in miembro:
+                outer, inner = miembro.split("::", 1)
+                info = zf.getinfo(outer)
+                if info.file_size > MAX_NESTED_ZIP_BYTES:
+                    return None
+                with zipfile.ZipFile(io.BytesIO(zf.read(outer))) as inner_zf:
+                    return decodificar(inner_zf.read(inner))
+            return decodificar(zf.read(miembro))
+    except (KeyError, zipfile.BadZipFile, OSError):
+        return None
 
 
 def _es_descripcion(nombre: str) -> bool:

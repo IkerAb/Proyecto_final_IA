@@ -243,7 +243,7 @@ def load_source(source_type: str, builtin_name: str, upload: Any):
                 choices=(sheet_q.choices if sheet_q else []),
                 value=(sheet_q.choices[0] if sheet_q and sheet_q.choices else None),
                 visible=bool(sheet_q),
-                label="Hoja (sheet)" if sheet_q else "Hoja",
+                label=("Tabla del ZIP" if result.family == "zip_tabular" else "Hoja (sheet)") if sheet_q else "Hoja",
             ),
             gr.update(choices=edit_choices, value=[], visible=bool(edit_choices), label="Ediciones a aplicar"),
             gr.update(
@@ -260,15 +260,18 @@ def load_source(source_type: str, builtin_name: str, upload: Any):
         raise gr.Error("Intake no produjo un archivo usable")
     kind = result.output_kind or ("image" if resolved.suffix.lower() == ".zip" else "tabular")
     note = _format_intake_note(result, resolved)
-    return _preview_from_path(
-        resolved,
-        result.source_name or resolved.name,
-        kind=kind,
-        intake_note=note,
-        suggested_target=result.suggested_target,
-        suggested_task=result.suggested_task,
-        suggested_exclude=result.suggested_exclude,
-    )
+    try:
+        return _preview_from_path(
+            resolved,
+            result.source_name or resolved.name,
+            kind=kind,
+            intake_note=note,
+            suggested_target=result.suggested_target,
+            suggested_task=result.suggested_task,
+            suggested_exclude=result.suggested_exclude,
+        )
+    except (ValueError, OSError) as exc:
+        raise gr.Error(str(exc)) from exc
 
 
 def continue_intake(
@@ -293,12 +296,17 @@ def continue_intake(
             raise gr.Error(f"Responde «{extra_q.get('prompt') or extra_q['id']}» antes de continuar.")
         answers[extra_q["id"]] = str(extra_choice)
 
+    had_confirm_q = any(
+        (q["id"] if isinstance(q, dict) else q.id) == "confirm_edits"
+        for q in (intake_pending.get("questions") or [])
+    )
+    just_chose_sheet = bool(sheet_value and "sheet" not in (intake_pending.get("answers") or {}))
     ids = []
     for label in approved_edits or []:
         ids.append(str(label).split(" — ", 1)[0].strip())
     if ids:
         answers["confirm_edits"] = ",".join(ids)
-    else:
+    elif had_confirm_q and not just_chose_sheet:
         answers["confirm_edits"] = "ninguna"
 
     result = run_intake(source, answers=answers)
@@ -342,15 +350,18 @@ def continue_intake(
         raise gr.Error("Intake no produjo un archivo usable")
     kind = result.output_kind or ("image" if resolved.suffix.lower() == ".zip" else "tabular")
     note = _format_intake_note(result, resolved) or f"_Intake listo: `{result.source_name}` → `{resolved.name}`_"
-    return _preview_from_path(
-        resolved,
-        result.source_name or resolved.name,
-        kind=kind,
-        intake_note=note,
-        suggested_target=result.suggested_target,
-        suggested_task=result.suggested_task,
-        suggested_exclude=result.suggested_exclude,
-    )
+    try:
+        return _preview_from_path(
+            resolved,
+            result.source_name or resolved.name,
+            kind=kind,
+            intake_note=note,
+            suggested_target=result.suggested_target,
+            suggested_task=result.suggested_task,
+            suggested_exclude=result.suggested_exclude,
+        )
+    except (ValueError, OSError) as exc:
+        raise gr.Error(str(exc)) from exc
 
 
 def suggest_task(raw: dict | None, target: str):
