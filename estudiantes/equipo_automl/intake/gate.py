@@ -80,14 +80,33 @@ def run_intake(
             reason=hint or f"No hay un traductor para {path.suffix or family}.",
             llm={"used": False, "provider": "none", "calls": 0},
         )
+    if family == "zip" and not convert._zip_tiene_imagenes(path):  # noqa: SLF001
+        return IntakeResult(
+            status="rejected",
+            family="zip",
+            source_name=path.name,
+            source_path=str(path),
+            reason=(
+                f"«{path.name}» no contiene tablas legibles (.csv, .tsv, .txt) "
+                "ni imágenes organizadas en carpetas <clase>/<imagen>."
+            ),
+            llm={"used": False, "provider": "none", "calls": 0},
+        )
     if family == "csv" and not _plain_csv(path):
         # Separador o encabezado que la lectura normal no entiende, o líneas de título antes de la
         # tabla: se lee con receta (y se reescribe) en vez de pasarlo tal cual a data_manager.
         family = "texto"
 
+    zip_members = [m for m, _ in lectura.tablas_en_zip(path)] if family == "zip_tabular" else []
+    needs_zip_member_choice = (
+        family == "zip_tabular"
+        and len(zip_members) > 1
+        and answers.get("sheet") not in zip_members
+    )
+
     tabla = None
     read_meta: dict[str, Any] = {}
-    if family in _RECIPE_FAMILIES:
+    if family in _RECIPE_FAMILIES and not needs_zip_member_choice:
         try:
             tabla, read_edit, read_meta = _reading_edit(path, family, answers)
         except ValueError as exc:
@@ -101,9 +120,11 @@ def run_intake(
             )
         answers["receta_lectura"] = json.dumps(read_edit.args, ensure_ascii=False)
 
-    summary, heuristic = _build_heuristic(path, family, tabla=tabla, selected_sheet=answers.get("sheet"))
+    summary, heuristic = _build_heuristic(
+        path, family, tabla=tabla, selected_sheet=answers.get("sheet"), zip_members=zip_members
+    )
     # Incorpora respuestas ya dadas al heuristic (p. ej. sheet para familias no xlsx o compatibilidad)
-    if "sheet" in answers and family != "xlsx":
+    if "sheet" in answers and family not in ("xlsx", "zip_tabular"):
         heuristic = _inject_sheet_answer(heuristic, answers["sheet"])
 
     # Respuestas estructurales → confirman ops del catálogo
@@ -273,10 +294,10 @@ def _reading_edit(
     Si el usuario ya vio una receta (viene en ``answers["receta_lectura"]``), se reutiliza: así lo
     que confirma es exactamente lo que se aplica, sin volver a preguntarle a Qwen.
     """
-    texto, descripcion, miembro = convert.text_source(path, family)
+    texto, descripcion, miembro = convert.text_source(path, family, sheet=answers.get("sheet"))
     meta: dict[str, Any] = {}
-    if answers.get("receta_lectura"):
-        guardada = json.loads(answers["receta_lectura"])
+    guardada = json.loads(answers["receta_lectura"]) if answers.get("receta_lectura") else None
+    if guardada and guardada.get("miembro") == miembro:
         receta = lectura.Receta.from_dict(guardada.get("receta") or {})
         tabla = lectura.leer(texto, receta)
     else:
@@ -473,7 +494,12 @@ def _inject_label_source(heuristic: dict[str, Any], label_source: str) -> dict[s
 
 
 def _build_heuristic(
-    path: Path, family: str, *, tabla: pl.DataFrame | None = None, selected_sheet: str | None = None
+    path: Path,
+    family: str,
+    *,
+    tabla: pl.DataFrame | None = None,
+    selected_sheet: str | None = None,
+    zip_members: list[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     questions: list[dict[str, Any]] = []
     edits: list[dict[str, Any]] = []
@@ -527,7 +553,29 @@ def _build_heuristic(
                 }
             )
 
+    elif family == "zip_tabular" and zip_members and len(zip_members) > 1 and selected_sheet not in zip_members:
+        sheets = list(zip_members)
+        questions.append(
+            {
+                "id": "sheet",
+                "prompt": "El ZIP contiene varias tablas. ¿Cuál quieres cargar?",
+                "choices": sheets,
+                "required": True,
+            }
+        )
+
     elif family in _RECIPE_FAMILIES and tabla is not None:
+        if family == "zip_tabular" and zip_members and len(zip_members) > 1 and selected_sheet in zip_members:
+            sheets = list(zip_members)
+            edits.append(
+                {
+                    "id": "sheet",
+                    "op": "select_sheet",
+                    "args": {"sheet": selected_sheet},
+                    "preview": f"Usar tabla {selected_sheet}",
+                    "requires_confirm": False,
+                }
+            )
         columns, sample_rows, warnings, suggested_target, suggested_exclude, more_edits = _table_signals(
             tabla.head(sample_n), candidates
         )

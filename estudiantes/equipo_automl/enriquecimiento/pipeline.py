@@ -38,6 +38,8 @@ from enriquecimiento.fuentes import (
 
 @dataclass
 class ReporteColumna:
+    """Métricas de cobertura y verificación por columna externa agregada."""
+
     nombre_columna: str
     fuente: str
     cobertura: float
@@ -52,11 +54,14 @@ class ReporteColumna:
     avisos: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa el reporte de columna a diccionario."""
         return asdict(self)
 
 
 @dataclass
 class ResultadoEnriquecimiento:
+    """Resultado completo del cruce web con trazabilidad de caché y citas."""
+
     df_enriquecido: pd.DataFrame
     columnas_agregadas: list[ReporteColumna] = field(default_factory=list)
     columnas_rechazadas: list[ReporteColumna] = field(default_factory=list)
@@ -66,6 +71,7 @@ class ResultadoEnriquecimiento:
     peticiones_red: int = 0
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializa el resumen de enriquecimiento a diccionario."""
         return {
             "filas": int(len(self.df_enriquecido)),
             "columnas_totales": int(self.df_enriquecido.shape[1]),

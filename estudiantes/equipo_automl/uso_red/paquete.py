@@ -186,6 +186,197 @@ def _metricas(res: dict[str, Any], task: str) -> tuple[dict, dict | None]:
 # ---------------------------------------------------------------------------
 
 
+def columnas_transformadas(pre: dm.TabularPreprocessor) -> dict[str, list[int]]:
+    """Mapa ``columna_cruda -> índices`` en el vector transformado por ``pre.transform``."""
+    derived_to_raw = {d: col for col, dnames in pre.date_features_.items() for d in dnames}
+    mapping: dict[str, list[int]] = {}
+    idx = 0
+    for col in pre.numeric_cols_:
+        raw_col = derived_to_raw.get(col, col)
+        mapping.setdefault(raw_col, []).append(idx)
+        idx += 1
+    for col in pre.ordinal_cols_:
+        mapping.setdefault(col, []).append(idx)
+        idx += 1
+    for col, cats in pre.onehot_cols_.items():
+        mapping[col] = list(range(idx, idx + len(cats)))
+        idx += len(cats)
+    return mapping
+
+
+def _resumen_y_objetivo(
+    pre: dm.TabularPreprocessor, y_train: np.ndarray, mask: np.ndarray
+) -> dict[str, Any]:
+    n = int(mask.sum())
+    if pre.task == "classification":
+        clases = list(pre.classes_ or [])
+        y_idx = np.asarray(y_train, dtype=int).ravel()
+        dist = {
+            str(c): round(float((y_idx[mask] == i).mean()), 4) if n > 0 else 0.0
+            for i, c in enumerate(clases)
+        }
+        return {"n": n, "dist": dist}
+    y_orig = np.asarray(pre.inverse_target(y_train), dtype=float).ravel()
+    vals = y_orig[mask]
+    if len(vals) == 0:
+        return {"n": 0, "media": 0.0, "mediana": 0.0}
+    return {
+        "n": int(len(vals)),
+        "media": round(float(vals.mean()), 4),
+        "mediana": round(float(np.median(vals)), 4),
+    }
+
+
+def _resumen_train_tabular(
+    pre: dm.TabularPreprocessor, X_train: np.ndarray | None, y_train: np.ndarray | None
+) -> dict[str, Any] | None:
+    if X_train is None or y_train is None or len(X_train) == 0 or len(y_train) != len(X_train):
+        return None
+    derived_to_raw = {d: col for col, dnames in pre.date_features_.items() for d in dnames}
+    idx_map = columnas_transformadas(pre)
+    res_cols: dict[str, Any] = {}
+
+    for col, cats in pre.onehot_cols_.items():
+        indices = idx_map.get(col) or []
+        if not indices:
+            continue
+        blk = X_train[:, indices]
+        valid = blk.sum(axis=1) > 0.5
+        cat_idx = blk.argmax(axis=1)
+        por_cat: dict[str, Any] = {}
+        for j, cat in enumerate(cats[:30]):
+            m = valid & (cat_idx == j)
+            if int(m.sum()) > 0:
+                por_cat[str(cat)] = _resumen_y_objetivo(pre, y_train, m)
+        if por_cat:
+            res_cols[col] = por_cat
+
+    for col, order in pre.ordinal_cols_.items():
+        indices = idx_map.get(col) or []
+        if not indices:
+            continue
+        raw_codes = X_train[:, indices[0]].astype(float) * pre.scale_[col] + pre.center_[col]
+        codes = np.rint(raw_codes).astype(int)
+        por_cat = {}
+        for j, cat in enumerate(order[:30]):
+            m = codes == j
+            if int(m.sum()) > 0:
+                por_cat[str(cat)] = _resumen_y_objetivo(pre, y_train, m)
+        if por_cat:
+            res_cols[col] = por_cat
+
+    for col in pre.numeric_cols_:
+        if col in derived_to_raw:
+            continue
+        indices = idx_map.get(col) or []
+        if not indices:
+            continue
+        vals = X_train[:, indices[0]].astype(float) * pre.scale_[col] + pre.center_[col]
+        edges = np.unique(np.quantile(vals, [0.0, 0.25, 0.5, 0.75, 1.0]))
+        if len(edges) < 2:
+            continue
+        bins: list[dict[str, Any]] = []
+        last_i = len(edges) - 2
+        for i in range(len(edges) - 1):
+            a, b = float(edges[i]), float(edges[i + 1])
+            m = (vals >= a) & (vals <= b if i == last_i else vals < b)
+            if int(m.sum()) > 0:
+                bins.append({"desde": _num(a), "hasta": _num(b), **_resumen_y_objetivo(pre, y_train, m)})
+        if bins:
+            res_cols[col] = bins
+
+    all_mask = np.ones(len(X_train), dtype=bool)
+    return {"global": _resumen_y_objetivo(pre, y_train, all_mask), "columnas": res_cols}
+
+
+def _pred_promedio_lote(
+    pre: dm.TabularPreprocessor,
+    eng: Any,
+    model: Any,
+    X_stack: np.ndarray,
+    n_grupos: int,
+    n_bg: int,
+    task: str,
+) -> list[dict[str, Any]]:
+    out = eng.predict(model, X_stack, task)
+    if task == "classification":
+        probs = np.asarray(out, dtype=float).reshape(n_grupos, n_bg, -1).mean(axis=1)
+        clases = pre.classes_ or []
+        return [
+            {"dist": {str(c): round(float(probs[g, k]), 4) for k, c in enumerate(clases)}}
+            for g in range(n_grupos)
+        ]
+    preds = np.asarray(pre.inverse_target(out), dtype=float).reshape(n_grupos, n_bg).mean(axis=1)
+    return [{"media": round(float(preds[g]), 4)} for g in range(n_grupos)]
+
+
+def _efecto_modelo_tabular(
+    pre: dm.TabularPreprocessor, X_train: np.ndarray | None, model: Any, eng: Any, task: str
+) -> dict[str, Any] | None:
+    if model is None or X_train is None or len(X_train) == 0:
+        return None
+    try:
+        n_bg = min(500, len(X_train))
+        if len(X_train) > n_bg:
+            rng = np.random.default_rng(42)
+            bg = X_train[rng.choice(len(X_train), size=n_bg, replace=False)].copy()
+        else:
+            bg = X_train.copy()
+        idx_map = columnas_transformadas(pre)
+        derived_to_raw = {d: col for col, dnames in pre.date_features_.items() for d in dnames}
+        efectos: dict[str, list[dict[str, Any]]] = {}
+
+        for col, cats in pre.onehot_cols_.items():
+            indices = idx_map.get(col) or []
+            if not indices:
+                continue
+            cats_use = list(cats[:30])
+            variantes = []
+            for j in range(len(cats_use)):
+                X_mod = bg.copy()
+                X_mod[:, indices] = 0.0
+                X_mod[:, indices[j]] = 1.0
+                variantes.append(X_mod)
+            proms = _pred_promedio_lote(pre, eng, model, np.vstack(variantes), len(cats_use), n_bg, task)
+            efectos[col] = [{"valor": str(cat), **prom} for cat, prom in zip(cats_use, proms)]
+
+        for col, order in pre.ordinal_cols_.items():
+            indices = idx_map.get(col) or []
+            if not indices:
+                continue
+            pos = indices[0]
+            cats_use = list(order[:30])
+            variantes = []
+            for j in range(len(cats_use)):
+                X_mod = bg.copy()
+                X_mod[:, pos] = (float(j) - pre.center_[col]) / pre.scale_[col]
+                variantes.append(X_mod)
+            proms = _pred_promedio_lote(pre, eng, model, np.vstack(variantes), len(cats_use), n_bg, task)
+            efectos[col] = [{"valor": str(cat), **prom} for cat, prom in zip(cats_use, proms)]
+
+        for col in pre.numeric_cols_:
+            if col in derived_to_raw:
+                continue
+            indices = idx_map.get(col) or []
+            if not indices:
+                continue
+            pos = indices[0]
+            vals = X_train[:, pos].astype(float) * pre.scale_[col] + pre.center_[col]
+            p05, p95 = np.percentile(vals, [5, 95])
+            grid = [float(p05)] if abs(p95 - p05) < 1e-12 else np.linspace(float(p05), float(p95), 8).tolist()
+            variantes = []
+            for v in grid:
+                X_mod = bg.copy()
+                X_mod[:, pos] = (float(v) - pre.center_[col]) / pre.scale_[col]
+                variantes.append(X_mod)
+            proms = _pred_promedio_lote(pre, eng, model, np.vstack(variantes), len(grid), n_bg, task)
+            efectos[col] = [{"valor": _num(v), **prom} for v, prom in zip(grid, proms)]
+
+        return {"n_base": int(len(bg)), "columnas": efectos}
+    except Exception:
+        return None
+
+
 def construir_ficha(
     bundle: dm.DataBundle,
     model: Any,
@@ -197,12 +388,15 @@ def construir_ficha(
     """Ficha del modelo entrenado sobre ``bundle``. Evalúa Test una vez para reportar el error."""
     pre = bundle.preprocessor
     tabular = isinstance(pre, dm.TabularPreprocessor)
+    eng = _motor(engine)
     metricas_test = error_tipico = None
     if con_metricas and len(bundle.y_test):
-        res = metrics.evaluate_test(_motor(engine), model, bundle)
+        res = metrics.evaluate_test(eng, model, bundle)
         metricas_test, error_tipico = _metricas(res, bundle.task)
     descartadas = dict(pre.dropped_cols_) if tabular else {}
     descartadas.pop(bundle.target, None)
+    resumen_train = _resumen_train_tabular(pre, bundle.X_train, bundle.y_train) if tabular else None
+    efecto_modelo = _efecto_modelo_tabular(pre, bundle.X_train, model, eng, bundle.task) if tabular else None
     ficha = {
         "version": FICHA_VERSION,
         "creado": datetime.now().isoformat(timespec="seconds"),
@@ -219,6 +413,8 @@ def construir_ficha(
         "metricas_test": metricas_test,
         "error_tipico": error_tipico,
         "entrenamiento": {"filas_train": int(pre.fitted_rows_), "particiones": bundle.split.sizes()},
+        "resumen_train": resumen_train,
+        "efecto_modelo": efecto_modelo,
     }
     return _limpiar(ficha)
 
@@ -256,6 +452,8 @@ def ficha_desde_checkpoint(blob: dict[str, Any]) -> dict[str, Any]:
         "metricas_test": None,
         "error_tipico": None,
         "entrenamiento": {"filas_train": int(pre.fitted_rows_), **_datos_entrenamiento(blob)},
+        "resumen_train": None,
+        "efecto_modelo": None,
     }
     return _limpiar(ficha)
 
@@ -350,6 +548,7 @@ def exportar(
     model: Any = None,
     engine: Any = None,
     nombre: str | None = None,
+    ficha: dict[str, Any] | None = None,
 ) -> Path:
     """Escribe el ``.zip`` del modelo y devuelve su ruta.
 
@@ -362,19 +561,25 @@ def exportar(
     blob = leer_checkpoint(checkpoint_path)
     if not _mismo_preprocesador(blob["preprocessor"], bundle.preprocessor.state_dict()):
         raise ValueError("El checkpoint no corresponde a estos datos: su preprocesador es distinto.")
-    if model is None:
-        model, _ = cargar_checkpoint(checkpoint_path, engine=engine)
-    ficha = construir_ficha(bundle, model, engine=engine, nombre=nombre)
-    ficha["entrenamiento"].update(_limpiar(_datos_entrenamiento(blob)))
+    if ficha is not None:
+        ficha_out = _limpiar(dict(ficha))
+        if nombre:
+            ficha_out["nombre"] = nombre
+        ficha_out["entrenamiento"] = dict(ficha_out.get("entrenamiento") or {})
+    else:
+        if model is None:
+            model, _ = cargar_checkpoint(checkpoint_path, engine=engine)
+        ficha_out = construir_ficha(bundle, model, engine=engine, nombre=nombre)
+    ficha_out["entrenamiento"].update(_limpiar(_datos_entrenamiento(blob)))
 
     destino = Path(destino)
     if destino.suffix.lower() != ".zip":
-        destino = destino / _nombre_archivo(ficha["nombre"])
+        destino = destino / _nombre_archivo(ficha_out["nombre"])
     destino.parent.mkdir(parents=True, exist_ok=True)
     temporal = destino.with_suffix(".zip.tmp")
     with zipfile.ZipFile(temporal, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(checkpoint_path, NOMBRE_MODELO)
-        zf.writestr(NOMBRE_FICHA, json.dumps(ficha, ensure_ascii=False, indent=2))
+        zf.writestr(NOMBRE_FICHA, json.dumps(ficha_out, ensure_ascii=False, indent=2))
     temporal.replace(destino)
     return destino
 

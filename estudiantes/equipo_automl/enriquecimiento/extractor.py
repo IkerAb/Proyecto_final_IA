@@ -95,6 +95,8 @@ _NUM_RE = re.compile(r"(?<!\w)[+-]?(?:\d{1,3}(?:\s\d{3})+|\d+(?:[.,]\d+)*)")
 
 @dataclass
 class VerificacionDocumento:
+    """Resultado de verificar si un documento web corresponde a la entidad buscada."""
+
     corresponde: bool
     confianza: float
     motivo: str
@@ -103,6 +105,8 @@ class VerificacionDocumento:
 
 @dataclass
 class ValorExtraido:
+    """Dato numérico o categórico extraído con cita textual y URL de respaldo."""
+
     valor: Any
     estado: EstadoExtraccion
     cita: str = ""

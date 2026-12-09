@@ -75,6 +75,7 @@ def desde_documentacion(documentacion: str, columnas: list[str]) -> dict[str, st
 
 
 def actuales(predictor: Any) -> dict[str, str]:
+    """Devuelve el mapa columna -> significado guardado en la ficha del modelo."""
     return {e["nombre"]: e.get("descripcion", "") for e in predictor.ficha.get("entradas", [])}
 
 

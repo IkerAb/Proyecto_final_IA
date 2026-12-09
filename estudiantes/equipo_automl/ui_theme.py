@@ -11,6 +11,8 @@ from typing import Any
 
 import gradio as gr
 
+import metrics
+
 PALETTE = {
     "canvas": "#07090D",
     "window": "#0E1219",
@@ -174,30 +176,6 @@ APP_CSS = f"""
     padding-bottom: 0.35rem;
     border-bottom: 1px solid {PALETTE["border"]};
 }}
-.app-masthead {{
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.8rem;
-    padding: 0.58rem 0.9rem;
-    background: {PALETTE["surface"]};
-    border: 1px solid {PALETTE["border"]};
-    border-radius: 8px;
-    margin-bottom: 0.45rem;
-}}
-.app-masthead__title {{
-    margin: 0;
-    font-size: 1.15rem;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    color: {PALETTE["ink"]};
-    line-height: 1.2;
-}}
-.app-masthead__sub {{
-    margin: 0.14rem 0 0 0;
-    font-size: 0.8rem;
-    color: {PALETTE["muted"]};
-}}
 .section-head {{
     display: flex;
     align-items: center;
@@ -285,11 +263,6 @@ APP_CSS = f"""
     box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
     pointer-events: none;
 }}
-.app-masthead .tip-pop {{
-    left: auto;
-    right: 0;
-    width: 260px;
-}}
 .sidebar .tip-pop {{
     left: -60px;
     right: auto;
@@ -357,37 +330,6 @@ button.step-missing, .step-missing button {{
 .align-end {{
     align-items: flex-end !important;
     gap: 0.5rem !important;
-}}
-.guide-row {{
-    align-items: center !important;
-    gap: 0.5rem !important;
-    margin-bottom: 0.35rem !important;
-}}
-.guide-bar {{
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.55rem 0.85rem;
-    border-radius: 8px;
-    border: 1px solid;
-    font-size: 0.84rem;
-    line-height: 1.35;
-}}
-.guide-bar--info {{
-    background: {PALETTE["surface"]};
-    color: {PALETTE["ink"]};
-    border-color: {PALETTE["border"]};
-}}
-.guide-bar--ready {{
-    background: {PALETTE["done_bg"]};
-    color: {PALETTE["done_fg"]};
-    border-color: {PALETTE["done_border"]};
-}}
-.guide-bar--missing {{
-    background: {PALETTE["missing_bg"]};
-    color: {PALETTE["missing_fg"]};
-    border-color: {PALETTE["missing_border"]};
 }}
 button.step-locked, .step-locked button {{
     background: {PALETTE["surface_alt"]} !important;
@@ -577,6 +519,22 @@ button.step-back:hover, .step-back button:hover {{
 .lp-chip strong {{
     color: {PALETTE["ink"]};
     font-weight: 600;
+}}
+.lp-chip--ok {{
+    border-color: {PALETTE["done_border"]};
+    color: {PALETTE["done_fg"]};
+    background: {PALETTE["done_bg"]};
+}}
+.lp-chip--warn {{
+    border-color: {PALETTE["warn_border"]};
+    color: {PALETTE["warn_fg"]};
+    background: {PALETTE["warn_bg"]};
+}}
+.llm-pill-row {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
 }}
 .hub-grid {{
     gap: 1.15rem !important;
@@ -976,24 +934,6 @@ def _tooltip_html(texto: str, label: str = "Información") -> str:
     )
 
 
-def render_masthead() -> str:
-    """Encabezado compacto y estructurado con ayuda emergente al pasar el cursor."""
-    ayuda = (
-        "Flujo guiado en 4 pasos sin data leakage: 1) Carga o busca datos y prepara Train/Val/Test (80/10/10). "
-        "2) Entrena Automático (Auto-Train) o Manual usando solo Train y Validation. "
-        "3) Revisa métricas reales una vez en Test aislado. 4) Predice o reutiliza modelos guardados."
-    )
-    return (
-        '<header class="app-masthead">'
-        '<div>'
-        '<h1 class="app-masthead__title">AutoML Harness</h1>'
-        '<p class="app-masthead__sub">PyTorch · Flujo guiado en 4 pasos · Sin data leakage</p>'
-        "</div>"
-        f"{_tooltip_html(ayuda, 'Información del flujo')}"
-        "</header>"
-    )
-
-
 def render_section_tip(titulo: str, ayuda: str) -> str:
     """Título compacto de sección con explicación show-on-hover en el icono i."""
     return (
@@ -1004,8 +944,43 @@ def render_section_tip(titulo: str, ayuda: str) -> str:
     )
 
 
-def render_launchpad_hero(n_saved: int = 0, n_runs: int = 0) -> str:
+def render_llm_status(estado: dict[str, Any] | None = None, *, compact: bool = False) -> str:
+    """Etiqueta de estado del LLM local (Qwen + Ollama) sin emojis, con tooltip explicativo."""
+    est = estado or {}
+    modelo = str(est.get("modelo") or "qwen2.5:3b")
+    servidor = bool(est.get("servidor"))
+    listo = bool(est.get("modelo_listo"))
+    ayuda = (
+        "Corre 100 % en local sin APIs de pago. Se activa automáticamente con «docker compose up» "
+        "(descarga Qwen una sola vez en el volumen ollama_models) o apuntando a tu Ollama local con "
+        "OLLAMA_HOST=http://host.docker.internal:11434."
+    )
+    if servidor and listo:
+        texto = f"Asistente IA: Qwen local listo ({modelo})"
+        ok = True
+    elif servidor:
+        texto = f"Asistente IA: descargando modelo {modelo}… (mientras tanto, modo básico)"
+        ok = False
+    else:
+        texto = "Asistente IA: modo básico sin LLM (reglas)"
+        ok = False
+
+    if compact:
+        cls = "lp-chip--ok" if ok else "lp-chip--warn"
+        return f'<span class="lp-chip {cls}">{html.escape(texto)} {_tooltip_html(ayuda, "Estado de Ollama")}</span>'
+
+    cls_alert = "harness-alert--ok" if ok else "harness-alert--warn"
+    return (
+        f'<div class="harness-alert {cls_alert} llm-pill-row" role="status">'
+        f'<span>{html.escape(texto)}</span>'
+        f'{_tooltip_html(ayuda, "Estado del asistente IA local")}'
+        "</div>"
+    )
+
+
+def render_launchpad_hero(n_saved: int = 0, n_runs: int = 0, llm_estado: dict[str, Any] | None = None) -> str:
     """Portada centrada del menú principal con telemetría real del proyecto."""
+    llm_chip = render_llm_status(llm_estado, compact=True) if llm_estado is not None else ""
     return (
         '<section class="lp-hero">'
         '<span class="lp-eyebrow">PYTORCH · ANTI-LEAKAGE STUDIO</span>'
@@ -1018,6 +993,7 @@ def render_launchpad_hero(n_saved: int = 0, n_runs: int = 0) -> str:
         f'<span class="lp-chip"><strong>{int(n_saved)}</strong> en biblioteca</span>'
         f'<span class="lp-chip"><strong>{int(n_runs)}</strong> corridas registradas</span>'
         '<span class="lp-chip">Partición <strong>80 / 10 / 10</strong></span>'
+        f"{llm_chip}"
         "</div>"
         "</section>"
     )
@@ -1045,7 +1021,7 @@ def _split_rail_html(bundle: Any = None, eval_res: dict[str, Any] | None = None)
         s = bundle.split.sizes()
         if test_done:
             m_name, m_val = eval_res["headline"]
-            estado = f"TEST {s['test']} [{m_name} {float(m_val):.4f}]"
+            estado = f"TEST {s['test']} [{m_name} {metrics.format_metric(m_name, m_val)}]"
         else:
             estado = f"TEST {s['test']} [SELLADO]"
         meta = f"TRAIN {s['train']} · VAL {s['val']} · <strong>{html.escape(estado)}</strong>"
@@ -1169,7 +1145,7 @@ def step_bar_updates(
     test_unlocked = bool(eval_res is not None and eval_res.get("headline"))
     if test_unlocked:
         m_name, m_val = eval_res["headline"]
-        lbl_test = f"03 Test · {m_name} {float(m_val):.4f}"
+        lbl_test = f"03 Test · {m_name} {metrics.format_metric(m_name, m_val)}"
         cls_test = ["step-btn", "step-done"]
         lbl_usar = "04 Usar red · Lista"
         cls_usar = ["step-btn", "step-done"]
@@ -1195,107 +1171,13 @@ def step_bar_updates(
     return tuple(out)  # type: ignore[return-value]
 
 
-def render_guide_bar(
-    raw: dict[str, Any] | None = None,
-    bundle: Any = None,
-    result: Any = None,
-    eval_res: dict[str, Any] | None = None,
-    hp: dict[str, Any] | None = None,
-    active_tab: str = "datos",
-) -> tuple[str, dict[str, Any], str | None]:
-    """Devuelve ``(html_banner, update_boton_siguiente, id_siguiente_tab)`` para guiar al usuario."""
-    test_ready = bool(eval_res is not None and eval_res.get("headline"))
-    if active_tab == "datos":
-        if bundle is not None:
-            sizes = bundle.split.sizes()
-            txt = (
-                f"Paso 1 completado · Datos partidos sin data leakage "
-                f"(Train {sizes['train']} / Val {sizes['val']} / Test {sizes['test']}). Continúa al paso 2."
-            )
-            return (
-                f'<div class="guide-bar guide-bar--ready" role="status">{html.escape(txt)}</div>',
-                gr.update(value="Continuar a 2 · Entrenar →", visible=True, interactive=True),
-                "entrenar",
-            )
-        if raw is not None:
-            txt = "Paso 1 de 4 · Confirma la variable a predecir y pulsa «Preparar datos (80 / 10 / 10)»."
-            return (
-                f'<div class="guide-bar guide-bar--info" role="status">{html.escape(txt)}</div>',
-                gr.update(visible=False),
-                None,
-            )
-        txt = "Paso 1 de 4 · Elige un dataset incluido, sube un archivo o busca una tabla web."
-        return (
-            f'<div class="guide-bar guide-bar--missing" role="status">{html.escape(txt)}</div>',
-            gr.update(visible=False),
-            None,
-        )
-
-    if active_tab == "entrenar":
-        if test_ready:
-            txt = "Paso 2 completado · Modelo entrenado y evaluado una vez en Test. Revisa las métricas."
-            return (
-                f'<div class="guide-bar guide-bar--ready" role="status">{html.escape(txt)}</div>',
-                gr.update(value="Ver resultados en 3 · Test →", visible=True, interactive=True),
-                "test",
-            )
-        txt = "Paso 2 de 4 · Elige Automático (Auto-Train) o Manual — ambos generan tu modelo final — y pulsa ejecutar."
-        return (
-            f'<div class="guide-bar guide-bar--info" role="status">{html.escape(txt)}</div>',
-            gr.update(visible=False),
-            None,
-        )
-
-    if active_tab == "test":
-        if test_ready:
-            txt = "Paso 3 de 4 · Resultado real en Test aislado listo. Ahora puedes probar predicciones o simular escenarios."
-            return (
-                f'<div class="guide-bar guide-bar--ready" role="status">{html.escape(txt)}</div>',
-                gr.update(value="Ir a 4 · Usar red →", visible=True, interactive=True),
-                "usar",
-            )
-        txt = "Paso 3 de 4 · Evalúa un modelo entrenado para ver métricas en Test."
-        return (
-            f'<div class="guide-bar guide-bar--info" role="status">{html.escape(txt)}</div>',
-            gr.update(visible=False),
-            None,
-        )
-
-    if active_tab == "usar":
-        txt = "Paso 4 de 4 · Usa tu modelo recién entrenado o recarga cualquier red guardada en la biblioteca persistente."
-        return (
-            f'<div class="guide-bar guide-bar--info" role="status">{html.escape(txt)}</div>',
-            gr.update(visible=False),
-            None,
-        )
-
-    txt = "Referencia · Historial persistente de corridas y benchmarks reproducibles del proyecto."
-    return (
-        f'<div class="guide-bar guide-bar--info" role="status">{html.escape(txt)}</div>',
-        gr.update(visible=False),
-        None,
-    )
-
-
-def render_pipeline_strip(
-    raw: dict[str, Any] | None = None,
-    bundle: Any = None,
-    result: Any = None,
-    eval_res: dict[str, Any] | None = None,
-    hp: dict[str, Any] | None = None,
-) -> str:
-    """Resumen HTML limpio sin emojis del estado actual del pipeline."""
-    upds = step_bar_updates(raw, bundle, result, eval_res, hp)
-    chips = " · ".join(html.escape(str(u["value"])) for u in upds)
-    return f'<div class="harness-alert harness-alert--warn" role="status">{chips}</div>'
-
-
 # ---------------------------------------------------------------------------
 # Advertencias en vivo al mover controles con efectos adversos
 # ---------------------------------------------------------------------------
 
 
 def advertencias_preprocesamiento(scaling: str, max_onehot: int | float, drop_dups: bool) -> list[str]:
+    """Devuelve advertencias en vivo sobre opciones riesgosas de preprocesamiento."""
     avisos: list[str] = []
     if scaling == "none":
         avisos.append(
@@ -1325,6 +1207,7 @@ def advertencias_entrenamiento(
     class_weights: bool,
     augment: bool,
 ) -> list[str]:
+    """Devuelve advertencias preventivas sobre hiperparámetros propensos a divergencia o sobreajuste."""
     avisos: list[str] = []
     try:
         lr_f = float(lr)
@@ -1385,6 +1268,7 @@ def advertencias_autotrain(
     retrain_epochs: Any,
     auto_mode: bool,
 ) -> list[str]:
+    """Devuelve advertencias sobre presupuesto de intentos y épocas de Auto-Train."""
     avisos: list[str] = []
     try:
         tr = int(n_trials)

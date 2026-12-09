@@ -105,9 +105,11 @@ class SplitIndices:
     test: np.ndarray
 
     def sizes(self) -> dict[str, int]:
+        """Devuelve el conteo de filas por partición (``train``, ``val``, ``test``)."""
         return {"train": len(self.train), "val": len(self.val), "test": len(self.test)}
 
     def assert_disjoint(self) -> None:
+        """Verifica que Train, Validation y Test no compartan ningún índice."""
         a, b, c = set(self.train.tolist()), set(self.val.tolist()), set(self.test.tolist())
         if a & b or a & c or b & c:
             raise AssertionError("Las particiones Train/Val/Test se solapan")
@@ -474,6 +476,7 @@ class TabularPreprocessor:
     # ------------------------------ features ------------------------------
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "TabularPreprocessor":
+        """Ajusta estadísticas de imputación, escalado, codificación y límites solo sobre Train."""
         self.fitted_rows_ = len(X)
         self.numeric_cols_, self.onehot_cols_, self.ordinal_cols_, self.dropped_cols_ = [], {}, {}, {}
         self.impute_values_, self.center_, self.scale_ = {}, {}, {}
@@ -578,6 +581,7 @@ class TabularPreprocessor:
         return pd.DataFrame(out, index=X.index)
 
     def transform(self, X: pd.DataFrame) -> np.ndarray:
+        """Transforma un DataFrame usando exclusivamente los parámetros ajustados en Train."""
         if not self.fitted_rows_:
             raise RuntimeError("Llama a fit() antes de transform()")
         X = self._expand_dates(X)
@@ -610,6 +614,7 @@ class TabularPreprocessor:
 
     @property
     def feature_names(self) -> list[str]:
+        """Nombres finales de las columnas transformadas en orden posicional."""
         names = [*self.numeric_cols_, *self.ordinal_cols_]
         for col, cats in self.onehot_cols_.items():
             names += [f"{col}={c}" for c in cats]
@@ -651,6 +656,7 @@ class TabularPreprocessor:
     # ------------------------------ reporte y guardado ------------------------------
 
     def report(self) -> dict[str, Any]:
+        """Resumen auditable de las transformaciones aprendidas en Train."""
         return {
             "ajustado_con_filas_train": self.fitted_rows_,
             "numericas_escaladas": self.numeric_cols_,
@@ -676,6 +682,7 @@ class TabularPreprocessor:
 
     @classmethod
     def from_state_dict(cls, state: dict[str, Any]) -> "TabularPreprocessor":
+        """Reconstruye el preprocesador tabular desde un diccionario guardado."""
         state = {k: v for k, v in state.items() if k != "type"}
         state["exclude_columns"] = tuple(state.get("exclude_columns", ()))
         if state.get("clip_outliers") is not None:
@@ -695,6 +702,7 @@ class ImagePreprocessor:
     fitted_rows_: int = 0
 
     def fit(self, X: np.ndarray, labels: Sequence[str]) -> "ImagePreprocessor":
+        """Calcula media y desviación estándar por canal usando solo las imágenes de Train."""
         self.fitted_rows_ = len(X)
         self.mean_ = X.mean(axis=(0, 2, 3)).astype(float).tolist()
         self.std_ = [float(s) if s > 1e-12 else 1.0 for s in X.std(axis=(0, 2, 3))]
@@ -702,6 +710,7 @@ class ImagePreprocessor:
         return self
 
     def transform(self, X: np.ndarray) -> np.ndarray:
+        """Normaliza imágenes aplicando media y desviación estándar aprendidas en Train."""
         if not self.fitted_rows_:
             raise RuntimeError("Llama a fit() antes de transform()")
         mean = np.asarray(self.mean_, dtype=np.float32)[None, :, None, None]
@@ -709,11 +718,13 @@ class ImagePreprocessor:
         return ((X - mean) / std).astype(np.float32)
 
     def transform_target(self, labels: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
+        """Codifica etiquetas de clase a índices enteros y máscara de validez."""
         mapping = {c: i for i, c in enumerate(self.classes_)}
         codes = np.array([mapping.get(lbl, -1) for lbl in labels], dtype=np.int64)
         return codes, codes >= 0
 
     def report(self) -> dict[str, Any]:
+        """Resumen auditable de estadísticas por canal y clases de imágenes."""
         return {
             "ajustado_con_filas_train": self.fitted_rows_,
             "tamano": f"{self.image_size}x{self.image_size}",
@@ -724,14 +735,17 @@ class ImagePreprocessor:
         }
 
     def state_dict(self) -> dict[str, Any]:
+        """Serializa el estado del preprocesador de imágenes para checkpoint."""
         return {"type": "image", **{k: _jsonable(v) for k, v in self.__dict__.items()}}
 
     @classmethod
     def from_state_dict(cls, state: dict[str, Any]) -> "ImagePreprocessor":
+        """Reconstruye el preprocesador de imágenes desde su ``state_dict``."""
         return cls(**{k: v for k, v in state.items() if k != "type"})
 
 
 def preprocessor_from_state_dict(state: dict[str, Any]) -> TabularPreprocessor | ImagePreprocessor:
+    """Instancia un preprocesador tabular o de imagen según ``state['type']``."""
     return (TabularPreprocessor if state["type"] == "tabular" else ImagePreprocessor).from_state_dict(state)
 
 
@@ -799,26 +813,32 @@ class DataBundle:
 
     @property
     def input_shape(self) -> tuple[int, ...]:
+        """Forma del tensor de entrada que espera la red neuronal."""
         return tuple(self.X_train.shape[1:])
 
     @property
     def n_outputs(self) -> int:
+        """Número de neuronas de salida (clases o 1 en regresión)."""
         return len(self.class_names) if self.task == "classification" else 1
 
     @property
     def class_names(self) -> list[str] | None:
+        """Nombres ordenados de clases o ``None`` en regresión."""
         return self.preprocessor.classes_
 
     @property
     def feature_names(self) -> list[str] | None:
+        """Nombres de las variables transformadas en datos tabulares."""
         return self.preprocessor.feature_names if isinstance(self.preprocessor, TabularPreprocessor) else None
 
     def inverse_target(self, y: np.ndarray) -> np.ndarray:
+        """Revierte el escalado del objetivo en regresión a sus unidades originales."""
         if self.task != "regression" or not isinstance(self.preprocessor, TabularPreprocessor):
             return np.asarray(y)
         return self.preprocessor.inverse_target(y)
 
     def arrays(self, split: Literal["train", "val", "test"]) -> tuple[np.ndarray, np.ndarray]:
+        """Devuelve ``(X, y)`` de la partición solicitada."""
         return getattr(self, f"X_{split}"), getattr(self, f"y_{split}")
 
     @property
@@ -845,6 +865,7 @@ class DataBundle:
         }
 
     def tensor_datasets(self):
+        """Convierte ``train``, ``val`` y ``test`` en ``TensorDataset`` de PyTorch."""
         import torch
         from torch.utils.data import TensorDataset
 
@@ -867,6 +888,7 @@ class DataBundle:
         }
 
     def summary(self) -> dict[str, Any]:
+        """Resumen compacto del paquete de datos preparado."""
         return {
             "tipo": self.kind,
             "tarea": self.task,

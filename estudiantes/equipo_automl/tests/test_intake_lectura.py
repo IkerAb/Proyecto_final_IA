@@ -280,3 +280,64 @@ def test_intake_no_usa_pandas():
 
     for mod in (convert, gate, lectura, llm_client, transforms):
         assert "import pandas" not in inspect.getsource(mod)
+
+
+def test_zip_anidado_multitabla_tipo_uci_student_performance(tmp_path: Path):
+    import io
+    import zipfile
+
+    inner_buf = io.BytesIO()
+    with zipfile.ZipFile(inner_buf, "w", zipfile.ZIP_DEFLATED) as z_in:
+        z_in.writestr(
+            "student-por.csv",
+            'school;sex;age;G3\n"GP";"F";18;11\n"GP";"M";17;12\n"MS";"F";16;14\n',
+        )
+        z_in.writestr(
+            "student-mat.csv",
+            'school;sex;age;G3\n"GP";"F";18;6\n"GP";"M";17;8\n',
+        )
+        z_in.writestr(
+            "student.txt",
+            "# Attributes for both student-mat.csv and student-por.csv:\n1 school - student's school\n2 sex - sex\n",
+        )
+        z_in.writestr("student-merge.R", 'd1=read.table("student-mat.csv",sep=";",header=TRUE)\n')
+
+    outer = tmp_path / "student+performance.zip"
+    with zipfile.ZipFile(outer, "w", zipfile.ZIP_DEFLATED) as z_out:
+        z_out.writestr(".student.zip_old", inner_buf.getvalue())
+        z_out.writestr("student.zip", inner_buf.getvalue())
+
+    first = gate.run_intake(outer)
+    assert first.family == "zip_tabular"
+    assert first.status == "needs_answer"
+    sheet_q = next((q for q in first.questions if q.id == "sheet"), None)
+    assert sheet_q is not None
+    assert sheet_q.choices == ["student.zip::student-por.csv", "student.zip::student-mat.csv"]
+
+    done = gate.run_intake(outer, answers={"sheet": "student.zip::student-mat.csv"})
+    assert done.status == "translated"
+    assert done.output_kind == "tabular"
+    resolved = done.resolved_path()
+    assert resolved is not None and resolved.is_file()
+    df = pl.read_csv(resolved)
+    assert df.columns == ["school", "sex", "age", "G3"]
+    assert df.height == 2
+
+
+def test_zip_sin_tablas_ni_imagenes_se_rechaza_con_mensaje_claro(tmp_path: Path, monkeypatch):
+    import zipfile
+    import gradio as gr
+
+    bad_zip = tmp_path / "vacio_o_codigo.zip"
+    with zipfile.ZipFile(bad_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("script.R", "x <- 1\n")
+
+    res = gate.run_intake(bad_zip)
+    assert res.status == "rejected"
+    assert res.reason and ("imagen" in res.reason.lower() or "tabla" in res.reason.lower())
+
+    monkeypatch.setenv("AUTOML_ENGINE", "tests.fake_engine")
+    import app
+
+    with pytest.raises(gr.Error):
+        app.load_source(app.SOURCE_UPLOAD, "Iris", str(bad_zip))
