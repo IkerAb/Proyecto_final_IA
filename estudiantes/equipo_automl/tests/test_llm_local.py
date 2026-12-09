@@ -74,7 +74,7 @@ def test_render_llm_status_estados():
     assert "Qwen local listo (qwen2.5:3b)" in ok_html and "harness-alert--ok" in ok_html
 
     dl_html = ui_theme.render_llm_status({"servidor": True, "modelo_listo": False, "modelo": "qwen2.5:3b"})
-    assert "descargando modelo qwen2.5:3b" in dl_html and "harness-alert--warn" in dl_html
+    assert "falta modelo qwen2.5:3b" in dl_html and "harness-alert--warn" in dl_html
 
     off_html = ui_theme.render_llm_status({"servidor": False, "modelo_listo": False, "modelo": "qwen2.5:3b"})
     assert "modo básico sin LLM" in off_html and "harness-alert--warn" in off_html

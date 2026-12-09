@@ -124,8 +124,8 @@ Documento de contratos públicos verificados sobre los módulos en `estudiantes/
 
 | Variable | Valor por defecto | Dónde se lee | Efecto |
 |---|---|---|---|
-| `OLLAMA_HOST` | `http://127.0.0.1:11434` (nativo) / `http://ollama:11434` (Docker) | `intake/llm_client.py` | URL del servidor Ollama |
-| `INTAKE_LLM_MODEL` | `context.json` (`qwen2.5:7b` nativo) / `qwen2.5:3b` (Docker) | `intake/llm_client.py` | Modelo Qwen usado por intake y asistente |
+| `OLLAMA_HOST` | `http://127.0.0.1:11434` (nativo) / `http://host.docker.internal:11434` (Docker) | `intake/llm_client.py` | URL del servidor de Ollama corriendo en la máquina anfitriona |
+| `INTAKE_LLM_MODEL` | `context.json` (`qwen2.5:7b`) | `intake/llm_client.py` | Modelo consultado en el servidor de Ollama |
 | `INTAKE_LLM_PROVIDER` | `ollama` (`mock` bajo `PYTEST_CURRENT_TEST`) | `intake/llm_client.py` | Activa `"ollama"` o `"mock"` |
 | `AUTOML_ENGINE` | `trainer_engine` | `presets.py` | Permite inyectar `tests.fake_engine` |
 | `GRADIO_SERVER_NAME` | `127.0.0.1` (`0.0.0.0` en `Dockerfile`) | `app.py` | Interfaz de red de Gradio |

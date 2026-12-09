@@ -17,7 +17,7 @@ flowchart TB
     ENG["trainer_engine.py (MLP / CNN PyTorch y checkpoints)"]
     MET["metrics.py (Métricas NumPy y formato porcentaje)"]
     USO["uso_red/ (Paquete ZIP, biblioteca y Predictor)"]
-    LLM["Ollama local (qwen2.5:3b en Docker / 7b nativo)"]
+    LLM["Servidor Ollama en el host (qwen2.5:7b)"]
 
     UI --> INTAKE
     UI --> ENRIQ
@@ -108,4 +108,4 @@ flowchart LR
 - **Separación de observación histórica (`resumen_train`) y comportamiento aprendido (`efecto_modelo`):** en `uso_red/paquete.py`, la ficha separa los promedios/distribuciones reales observados en Train de la dependencia parcial (PDP) obtenida al variar una columna sobre hasta 500 filas base. Esto evita respuestas causales falsas cuando se pregunta comparando grupos en lenguaje natural.
 - **Carga segura de checkpoints (`weights_only=True`):** `uso_red/paquete.leer_checkpoint` deserializa archivos `.pt` externos permitiendo únicamente tensores y tipos escalares básicos de NumPy, evitando ejecución arbitraria de `pickle`.
 - **Concurrencia controlada en web:** `enriquecimiento/catalogos.py` consulta catálogos activos (`OWID`, `Banco Mundial`, `UCI`, `OpenML`, `Hugging Face`, `Wikipedia`) y covariables WDI con `ThreadPoolExecutor` manteniendo orden determinista de fusión, respaldado por escritura atómica con bloqueo en `enriquecimiento.fuentes.CacheDisco`.
-- **Contenedor autocontenido con Ollama lateral:** `docker-compose.yml` separa la app (`automl`), el motor de inferencia (`ollama`) y el descargador inicial (`ollama-pull` con `qwen2.5:3b`) en un volumen persistente para que la app inicie sin esperar la descarga completa del modelo.
+- **Contenedor ligero acoplado al servidor Ollama del host:** `docker-compose.yml` construye únicamente la aplicación (`automl`) sin incluir binarios ni pesos de LLM dentro de Docker. Cuando el usuario corre un servidor de Ollama en su máquina (`ollama serve`), el contenedor se comunica con él mediante `http://host.docker.internal:11434` (aprovechando aceleración nativa como Apple Metal en Mac sin sobrecarga de virtualización), y si no existe servidor activo cae de inmediato a las reglas deterministas.

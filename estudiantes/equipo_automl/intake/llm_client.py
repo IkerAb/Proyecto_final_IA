@@ -102,12 +102,12 @@ def ollama_host() -> str:
 
 
 def ollama_model() -> str:
-    """Modelo Ollama activo: prioriza ``INTAKE_LLM_MODEL`` sobre ``context.json`` (por defecto ``qwen2.5:3b``)."""
+    """Modelo Ollama activo: prioriza ``INTAKE_LLM_MODEL`` sobre ``context.json`` (por defecto ``qwen2.5:7b``)."""
     env_model = (os.environ.get("INTAKE_LLM_MODEL") or "").strip()
     if env_model:
         return env_model
     llm = get_context().get("llm") or {}
-    return str(llm.get("model") or "qwen2.5:3b").strip()
+    return str(llm.get("model") or "qwen2.5:7b").strip()
 
 
 def _modelo_en_tags(modelo: str, tags: list[Any]) -> bool:

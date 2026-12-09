@@ -945,21 +945,21 @@ def render_section_tip(titulo: str, ayuda: str) -> str:
 
 
 def render_llm_status(estado: dict[str, Any] | None = None, *, compact: bool = False) -> str:
-    """Etiqueta de estado del LLM local (Qwen + Ollama) sin emojis, con tooltip explicativo."""
+    """Etiqueta de estado del servidor Ollama local sin emojis, con tooltip explicativo."""
     est = estado or {}
-    modelo = str(est.get("modelo") or "qwen2.5:3b")
+    modelo = str(est.get("modelo") or "qwen2.5:7b")
     servidor = bool(est.get("servidor"))
     listo = bool(est.get("modelo_listo"))
     ayuda = (
-        "Corre 100 % en local sin APIs de pago. Se activa automáticamente con «docker compose up» "
-        "(descarga Qwen una sola vez en el volumen ollama_models) o apuntando a tu Ollama local con "
-        "OLLAMA_HOST=http://host.docker.internal:11434."
+        "Se conecta a un servidor de Ollama corriendo en tu computadora (ej. «ollama serve» con "
+        f"«ollama pull {modelo}»). Desde Docker alcanza al host vía OLLAMA_HOST=http://host.docker.internal:11434; "
+        "si no hay servidor Ollama activo, toda la app funciona al instante en modo básico por reglas."
     )
     if servidor and listo:
         texto = f"Asistente IA: Qwen local listo ({modelo})"
         ok = True
     elif servidor:
-        texto = f"Asistente IA: descargando modelo {modelo}… (mientras tanto, modo básico)"
+        texto = f"Asistente IA: servidor Ollama activo, falta modelo {modelo} (modo básico)"
         ok = False
     else:
         texto = "Asistente IA: modo básico sin LLM (reglas)"

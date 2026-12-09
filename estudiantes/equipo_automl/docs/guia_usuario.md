@@ -4,27 +4,38 @@ Esta guía explica cómo poner en marcha la aplicación, preparar datos tabulare
 
 ---
 
-## 1. Inicio rápido
+## 1. Inicio rápido y dependencia del servidor de Ollama
 
-### Opción A: Docker (CPU o GPU NVIDIA)
+Esta versión mantiene la imagen Docker ligera (**sin empaquetar ningún LLM dentro del contenedor**). El motor completo de AutoML (PyTorch, Auto-Train, métricas, biblioteca y simulador) funciona por sí solo; las funciones conversacionales con IA dependen opcionalmente de tener un **servidor de Ollama corriendo en tu computadora** (por ejemplo, aprovechando de forma nativa Apple Silicon M1/M2/M3/M4 o CPU/GPU local sin virtualización extra).
+
+### Paso previo opcional: levantar el servidor de Ollama en tu computadora
+
+1. Instala Ollama desde [ollama.com](https://ollama.com) en tu Mac, Windows o Linux.
+2. Descarga el modelo configurado por defecto (`qwen2.5:7b`, o `qwen2.5:3b` en equipos con menos RAM) y asegúrate de que el servidor esté activo:
+   ```bash
+   ollama serve
+   ollama pull qwen2.5:7b
+   ```
+   > [!NOTE]
+   > En **macOS y Windows**, la aplicación de Ollama ya escucha peticiones locales y es accesible desde Docker mediante `host.docker.internal:11434`. En **Linux**, si vas a usar Docker, inicia el servidor con `OLLAMA_HOST=0.0.0.0:11434 ollama serve` para que el contenedor pueda alcanzarlo. Si no levantas ningún servidor de Ollama, la app arranca al instante en **modo básico por reglas** sin errores.
+
+### Opción A: Docker ligero (`automl-harness`)
 
 1. Sitúate en `estudiantes/equipo_automl/`.
-2. Inicia la pila completa:
+2. Construye y levanta el contenedor de la aplicación:
    ```bash
    docker compose up --build
    ```
-   Si cuentas con GPU NVIDIA en Linux/WSL2:
-   ```bash
-   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build
-   ```
 3. Abre [http://localhost:7860](http://localhost:7860).
-4. En el hero de **Inicio**, el indicador muestra si Ollama está descargando `qwen2.5:3b` (primera vez) o si ya quedó listo (`Asistente IA: Qwen local listo`). Mientras descarga, puedes usar toda la aplicación en modo básico por reglas.
+4. En el hero de **Inicio**, el indicador confirma si detectó tu servidor de Ollama (`Asistente IA: Qwen local listo (qwen2.5:7b)`) o si está operando en modo básico por reglas (`Asistente IA: modo básico sin LLM (reglas)`).
 
 > [!TIP]
-> Si ya usas Ollama directamente en tu computadora y no quieres duplicar modelos dentro de Docker, ejecuta:
-> `OLLAMA_HOST=http://host.docker.internal:11434 docker compose up automl`
+> Si en tu servidor de Ollama descargaste otro tamaño de modelo (p. ej. `qwen2.5:3b`), indícalo al levantar el contenedor:
+> `INTAKE_LLM_MODEL=qwen2.5:3b docker compose up`
+> Y si deseas forzar el modo instantáneo por reglas aunque Ollama esté abierto:
+> `INTAKE_LLM_PROVIDER=mock docker compose up`
 
-### Opción B: Ejecución local en Python 3.11
+### Opción B: Ejecución directa en Python 3.11 (sin Docker)
 
 ```bash
 cd estudiantes/equipo_automl
@@ -35,7 +46,7 @@ pip install -r requirements-dev.txt
 python app.py
 ```
 
-Si ejecutas Ollama localmente (`ollama serve`), descarga el modelo configurado en `intake/context.json` (`ollama pull qwen2.5:7b`) o define `INTAKE_LLM_MODEL=qwen2.5:3b`. Para ejecutar sin LLM local, define `INTAKE_LLM_PROVIDER=mock`.
+En ejecución nativa, [`intake/context.json`](../intake/context.json) consulta automáticamente al servidor de Ollama en `http://127.0.0.1:11434` con el modelo `qwen2.5:7b` (configurable con `OLLAMA_HOST` e `INTAKE_LLM_MODEL`), o pasa a modo reglas con `INTAKE_LLM_PROVIDER=mock`.
 
 ---
 
@@ -98,8 +109,9 @@ Dentro de esta pestaña puedes:
 
 | Síntoma | Causa habitual | Qué hacer |
 |---|---|---|
-| El hero muestra `Asistente IA: modo básico sin LLM (reglas)` | Ollama sigue descargando `qwen2.5:3b` o no está iniciado | En Docker, espera 1–3 min a que `ollama-pull` termine o revisa `docker compose logs ollama-pull`. En local, ejecuta `ollama serve` y `ollama pull qwen2.5:7b` |
-| Respuestas del chat lentas o timeout en CPU | Modelo grande (`qwen2.5:7b`) en equipo sin GPU o poca RAM | Cambia a un modelo más ligero (`INTAKE_LLM_MODEL=qwen2.5:3b`) o usa GPU con `docker-compose.gpu.yml` |
+| El hero muestra `Asistente IA: modo básico sin LLM (reglas)` | No hay un servidor de Ollama activo en la computadora o el contenedor no lo alcanza | Inicia `ollama serve` en tu equipo y verifica `ollama pull qwen2.5:7b` (en Linux con Docker usa `OLLAMA_HOST=0.0.0.0:11434 ollama serve`) |
+| El hero muestra `servidor Ollama activo, falta modelo` | Tu servidor de Ollama responde, pero no tiene descargado el modelo esperado | Ejecuta `ollama pull qwen2.5:7b` en tu computadora o ajusta `INTAKE_LLM_MODEL` al modelo que ya tengas en `ollama list` |
+| Respuestas del chat lentas o timeout en CPU sin GPU | `qwen2.5:7b` es pesado para laptops sin GPU dedicada o sin Apple Silicon | Descarga un modelo más ligero en tu servidor Ollama (`ollama pull qwen2.5:3b` o `qwen2.5:1.5b`) y define `INTAKE_LLM_MODEL=qwen2.5:3b` (o usa `INTAKE_LLM_PROVIDER=mock`) |
 | Un dataset web tiene `[País/año]` en vez de individuos | La búsqueda encontró estadísticas agregadas por país (p. ej. Banco Mundial / OWID) | Si necesitas pacientes/personas individuales, marca únicamente `UCI`, `OpenML` o `Hugging Face`, o revisa la etiqueta `[Por registro]` antes de importar |
 | El buscador web devuelve `Acceso rechazado (403)` o mención a CAPTCHA | El sitio bloqueó peticiones automáticas | El sistema no elude bloqueos ni CAPTCHAs; descarga el CSV manualmente desde tu navegador y súbelo en **Subir archivo** |
 | Error `No existe ninguna feature utilizable` al preparar datos | Todas las columnas eran IDs únicos, constantes o superaban el límite de nulos | Revisa la columna de objetivo elegida y revisa las exclusiones o el porcentaje máximo de nulos |

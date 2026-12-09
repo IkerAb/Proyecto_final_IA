@@ -1,25 +1,4 @@
 services:
-  ollama:
-    image: ollama/ollama:latest
-    volumes:
-      - ollama_models:/root/.ollama
-    healthcheck:
-      test: ["CMD", "ollama", "list"]
-      interval: 10s
-      timeout: 5s
-      retries: 30
-    restart: unless-stopped
-
-  ollama-pull:
-    image: ollama/ollama:latest
-    depends_on:
-      ollama:
-        condition: service_healthy
-    environment:
-      OLLAMA_HOST: "http://ollama:11434"
-    entrypoint: ["ollama", "pull", "${INTAKE_LLM_MODEL:-qwen2.5:3b}"]
-    restart: "no"
-
   automl:
     build: .
     image: automl-harness:latest
@@ -27,16 +6,10 @@ services:
       - "7860:7860"
     environment:
       INTAKE_LLM_PROVIDER: "${INTAKE_LLM_PROVIDER:-ollama}"
-      OLLAMA_HOST: "${OLLAMA_HOST:-http://ollama:11434}"
-      INTAKE_LLM_MODEL: "${INTAKE_LLM_MODEL:-qwen2.5:3b}"
+      OLLAMA_HOST: "${OLLAMA_HOST:-http://host.docker.internal:11434}"
+      INTAKE_LLM_MODEL: "${INTAKE_LLM_MODEL:-qwen2.5:7b}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    depends_on:
-      ollama:
-        condition: service_started
     volumes:
       - ./checkpoints:/app/checkpoints
       - ./resultados:/app/resultados
-
-volumes:
-  ollama_models:

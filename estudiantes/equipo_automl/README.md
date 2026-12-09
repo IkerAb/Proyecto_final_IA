@@ -1,40 +1,38 @@
 # AutoML Harness — PyTorch · Anti-Leakage Studio
 
-Plataforma visual en **PyTorch + Gradio + Docker** para preparar datasets tabulares o de imágenes sin fuga de datos (*data leakage*), entrenar redes neuronales (MLP o CNN) de forma manual o mediante **Auto-Train**, evaluar una sola vez sobre un Test Set sellado y reutilizar modelos empaquetados desde una biblioteca persistente con asistente conversacional local (**Qwen vía Ollama**).
+Plataforma visual en **PyTorch + Gradio + Docker** para preparar datasets tabulares o de imágenes sin fuga de datos (*data leakage*), entrenar redes neuronales (MLP o CNN) de forma manual o mediante **Auto-Train**, evaluar una sola vez sobre un Test Set sellado y reutilizar modelos empaquetados desde una biblioteca persistente, con integración opcional a un **servidor de Ollama local** en la máquina anfitriona.
 
 ## Documentación del proyecto
 
 | Documento | Qué cubre | Cuándo leerlo |
 |---|---|---|
-| [**Guía de usuario**](docs/guia_usuario.md) | Docker + Qwen local, flujo completo en 4 pasos, buscador web, biblioteca y preguntas al modelo | Para usar o demostrar la aplicación |
-| [**Arquitectura**](docs/arquitectura.md) | Diagramas Mermaid de componentes, flujo anti-leakage 80/10/10, guardrails del LLM y decisiones de diseño | Para entender cómo funciona por dentro |
+| [**Guía de usuario**](docs/guia_usuario.md) | Docker ligero + conexión a servidor de Ollama en tu equipo, flujo en 4 pasos, buscador web, biblioteca y preguntas al modelo | Para usar o demostrar la aplicación |
+| [**Arquitectura**](docs/arquitectura.md) | Diagramas Mermaid de componentes, flujo anti-leakage 80/10/10, guardrails frente al servidor Ollama y decisiones de diseño | Para entender cómo funciona por dentro |
 | [**Referencia técnica / API**](docs/referencia_api.md) | Módulos, firmas públicas verificadas, esquema `ficha.json`, variables de entorno y scripts CLI | Para integrar o extender módulos |
 
 ---
 
 ## Puesta en marcha rápida
 
-### 1. Con Docker (recomendado, incluye Ollama + Qwen local)
+### 1. Con Docker (contenedor ligero conectado al servidor Ollama de tu computadora)
 
 ```bash
 cd estudiantes/equipo_automl
 docker compose up --build        # http://localhost:7860
 ```
 
-`docker-compose.yml` levanta tres servicios automáticos (`ollama`, `ollama-pull` y `automl`):
+`docker-compose.yml` construye y levanta únicamente el contenedor ligero `automl` (sin descargar ni ejecutar un contenedor LLM dentro de Docker):
 
-- **Descarga única en volumen persistente:** `ollama-pull` descarga `qwen2.5:3b` (~2 GB, corre en CPU desde ~8 GB de RAM) una sola vez en `ollama_models`. La UI arranca al instante en modo básico y activa Qwen automáticamente al concluir la descarga.
-- **Modelo más capaz (si tienes 16 GB+ RAM):**
+- **Dependencia opcional de servidor de Ollama en tu equipo:** para activar las funciones conversacionales con Qwen (aprovechando directamente el CPU o GPU *Metal*/CUDA nativo de tu Mac o PC), ten corriendo un servidor de Ollama en tu computadora:
   ```bash
-  INTAKE_LLM_MODEL=qwen2.5:7b docker compose up
+  # En tu computadora anfitriona (fuera de Docker):
+  ollama serve
+  ollama pull qwen2.5:7b          # o un modelo más ligero como qwen2.5:3b
   ```
-- **Aceleración con GPU NVIDIA (opcional):**
-  ```bash
-  docker compose -f docker-compose.yml -f docker-compose.gpu.yml up
-  ```
-- **Usar un Ollama ya instalado en tu equipo o ejecutar sin LLM:**
-  - Ollama del host: `OLLAMA_HOST=http://host.docker.internal:11434 docker compose up automl`
-  - Solo reglas deterministas (sin descargar modelos): `INTAKE_LLM_PROVIDER=mock docker compose up automl`
+  El contenedor `automl` se conecta automáticamente a ese servidor vía `OLLAMA_HOST=http://host.docker.internal:11434`. *(En Linux, inicia el servidor del host con `OLLAMA_HOST=0.0.0.0:11434 ollama serve` para aceptar conexiones desde el contenedor).*
+- **Cambiar el modelo del servidor Ollama o correr sin servidor LLM:**
+  - Elegir otro modelo instalado en tu Ollama: `INTAKE_LLM_MODEL=qwen2.5:3b docker compose up`
+  - Ejecutar 100 % por reglas deterministas sin servidor Ollama: `INTAKE_LLM_PROVIDER=mock docker compose up`
 
 ### 2. Entorno local en Python (3.11)
 
