@@ -1,0 +1,19 @@
+# Lo pesado se queda en tu computadora. El README dice cómo conseguirlo.
+datos/
+modelos/
+
+# Secretos: nunca se suben. Sube un .env.example sin valores.
+.env
+.env.*
+!.env.example
+
+# Modelos entrenados, historial local y cachés
+*.pt
+checkpoints/biblioteca/
+resultados/historial_corridas.json
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.gradio/
+.DS_Store

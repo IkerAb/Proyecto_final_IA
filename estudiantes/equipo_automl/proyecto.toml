@@ -1,0 +1,6 @@
+# Los datos del proyecto. El check del PR lo revisa.
+estado = "entrega"
+titulo = "AutoML Harness: redes neuronales sin data leakage"
+tema = "Harness web que prepara datos, entrena y evalúa redes PyTorch con Auto-Train y un asistente LLM local; usa aprendizaje de máquina y aprendizaje profundo"
+equipo = ["IkerAb", "ptMocte", "reginacortes"]
+demo = "no aplica"     # harness que corre en contenedor: docker compose up --build

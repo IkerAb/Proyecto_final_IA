@@ -59,7 +59,7 @@ estudiantes/equipo_automl/
   tests/                  # Suite pytest (incluye tests/fake_engine.py y test_documentacion.py)
   checkpoints/            # Checkpoints .pt y biblioteca/; ignorados por git
   resultados/             # JSON/MD de benchmarks reproducibles
-  Dockerfile, docker-compose.yml, pytest.ini
+  Dockerfile, compose.yaml, pytest.ini
 ```
 
 `pytest.ini` está en [`estudiantes/equipo_automl/pytest.ini`](estudiantes/equipo_automl/pytest.ini) (`testpaths = tests`, `pythonpath = .`). No hay paquete instalable; los módulos se importan desde `estudiantes/equipo_automl/`.
@@ -80,7 +80,7 @@ Más barra lateral `Asistente` (`asistente/chat.py`) con propuestas confirmables
 ### Servidor de Ollama local (dependencia opcional en el host) y Docker
 
 - Config base nativa en [`estudiantes/equipo_automl/intake/context.json`](estudiantes/equipo_automl/intake/context.json): proveedor `ollama`, modelo `qwen2.5:7b` y servidor local `http://127.0.0.1:11434`.
-- [`estudiantes/equipo_automl/docker-compose.yml`](estudiantes/equipo_automl/docker-compose.yml) empaqueta únicamente el servicio ligero `automl` (sin contenedor LLM interno) y se conecta al **servidor de Ollama corriendo en la máquina anfitriona** mediante `OLLAMA_HOST=http://host.docker.internal:11434` (o usa modo reglas instantáneo si el servidor Ollama del host no está levantado / `INTAKE_LLM_PROVIDER=mock`).
+- [`estudiantes/equipo_automl/compose.yaml`](estudiantes/equipo_automl/compose.yaml) empaqueta únicamente el servicio ligero `automl` (sin contenedor LLM interno) y se conecta al **servidor de Ollama corriendo en la máquina anfitriona** mediante `OLLAMA_HOST=http://host.docker.internal:11434` (o usa modo reglas instantáneo si el servidor Ollama del host no está levantado / `INTAKE_LLM_PROVIDER=mock`).
 - En `pytest`, si `INTAKE_LLM_PROVIDER` no está definida, `resolve_provider()` usa `mock`. Todas las llamadas a Qwen están acotadas con esquemas JSON cerrados, citas literales (`_aterrizar`), verificación numérica y fallback determinista por reglas.
 
 ### Documentación

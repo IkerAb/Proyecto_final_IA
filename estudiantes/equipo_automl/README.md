@@ -2,6 +2,40 @@
 
 Plataforma visual en **PyTorch + Gradio + Docker** para preparar datasets tabulares o de imágenes sin fuga de datos (*data leakage*), entrenar redes neuronales (MLP o CNN) de forma manual o mediante **Auto-Train**, evaluar una sola vez sobre un Test Set sellado y reutilizar modelos empaquetados desde una biblioteca persistente, con integración opcional a un **servidor de Ollama local** en la máquina anfitriona.
 
+## Cómo correrlo
+
+Necesitas Docker. Desde esta carpeta:
+
+```bash
+docker compose up --build
+```
+
+Y luego abre <http://localhost:7860>. Así ya funciona todo el flujo (datos, Auto-Train, Test y
+uso de la red) con reglas deterministas.
+
+Para activar el asistente con Qwen, ten corriendo Ollama en tu computadora antes de levantar
+el contenedor (el contenedor se conecta solo a `host.docker.internal:11434`):
+
+```bash
+ollama pull qwen2.5:7b      # una vez; con poca RAM usa qwen2.5:3b e INTAKE_LLM_MODEL=qwen2.5:3b
+ollama serve                # en Linux: OLLAMA_HOST=0.0.0.0:11434 ollama serve
+```
+
+No hay que bajar datos ni llaves: los datasets de ejemplo vienen en `datasets/` y las redes que
+entrenes se guardan en `checkpoints/biblioteca/` (se ignora en git). Las variables opcionales
+están en [`.env.example`](.env.example).
+
+## Datos y modelos
+
+- **Datasets incluidos** (`datasets/`, públicos y pequeños): Iris, Wine Quality (tinto), Adult,
+  Car Evaluation, Default of Credit Card Clients, Predict Students' Dropout, Student
+  Performance y Air Quality, todos del [UCI Machine Learning Repository](https://archive.ics.uci.edu)
+  (CC BY 4.0), y 2,000 imágenes de MNIST (CC BY-SA 3.0).
+- **Tus datos:** se suben desde la interfaz (CSV, Excel, JSON, ZIP de UCI, imágenes) o se buscan
+  con el buscador web (UCI, OpenML, Banco Mundial, OWID, Hugging Face, Wikipedia).
+- **Modelos:** no se sube ninguno. Cada red entrenada se guarda como `.zip` en
+  `checkpoints/biblioteca/`. El LLM (`qwen2.5:7b` o `qwen2.5:3b`) lo descarga Ollama.
+
 ## Documentación del proyecto
 
 | Documento | Qué cubre | Cuándo leerlo |
@@ -21,7 +55,7 @@ cd estudiantes/equipo_automl
 docker compose up --build        # http://localhost:7860
 ```
 
-`docker-compose.yml` construye y levanta únicamente el contenedor ligero `automl` (sin descargar ni ejecutar un contenedor LLM dentro de Docker):
+`compose.yaml` construye y levanta únicamente el contenedor ligero `automl` (sin descargar ni ejecutar un contenedor LLM dentro de Docker):
 
 - **Dependencia opcional de servidor de Ollama en tu equipo:** para activar las funciones conversacionales con Qwen (aprovechando directamente el CPU o GPU *Metal*/CUDA nativo de tu Mac o PC), ten corriendo un servidor de Ollama en tu computadora:
   ```bash
@@ -89,4 +123,4 @@ python scripts/benchmark_automl.py --datasets wine,car,dropout,air --seeds 42
 python scripts/evaluar_preguntas.py                       # Batería de preguntas al modelo
 ```
 
-GitHub Actions (`.github/workflows/pruebas.yml`) ejecuta automáticamente `pytest` completo y construye la imagen Docker en cada *push* y *pull request*.
+La imagen de Docker corre la suite completa de `pytest` durante el build: si una prueba falla, la imagen no se construye. En el repositorio de desarrollo del equipo, GitHub Actions repite las pruebas y el build en cada *push* y *pull request*.
